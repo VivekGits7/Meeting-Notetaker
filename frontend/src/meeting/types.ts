@@ -1,10 +1,9 @@
 export type MeetingStatus = 'scheduled' | 'joining' | 'in_progress' | 'processing' | 'completed' | 'failed';
-export type EmailStatus = 'pending' | 'sent' | 'sent_to_fallback' | 'failed';
+export type EmailStatus = 'pending' | 'sent' | 'sent_to_fallback' | 'failed' | 'skipped';
 
 export interface CreateMeetingInput {
   meeting_url: string;
   title: string;
-  recipient_email: string | null;
   join_at: string | null;
 }
 

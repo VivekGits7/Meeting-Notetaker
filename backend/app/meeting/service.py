@@ -54,6 +54,7 @@ from app.meeting.utils import (
     live_transcript_hub,
     render_minutes_email,
 )
+from app.microsoft import find_invitation_sender
 from app.mom import MeetingMinutes, generate_minutes
 
 logger = get_logger(__name__)
@@ -93,17 +94,27 @@ async def list_meetings(
     offset: int,
 ) -> tuple[List[MeetingData], int]:
     meetings, total = await Meeting.list_page(
-        search, status, platform, join_from, join_until, sort_by, sort_order, limit, offset
+        search,
+        status,
+        platform,
+        join_from,
+        join_until,
+        sort_by,
+        sort_order,
+        limit,
+        offset,
     )
     return [MeetingData(**meeting.to_public_dict()) for meeting in meetings], total
 
 
-async def create_meeting(data: CreateMeetingRequest) -> MeetingData:
+async def create_meeting(
+    data: CreateMeetingRequest, recipient_email: str
+) -> MeetingData:
     meeting = await Meeting.create(
         data.title,
         data.meeting_url,
         detect_platform(data.meeting_url),
-        data.recipient_email,
+        recipient_email,
         data.join_at,
     )
     payload = build_bot_payload(str(meeting.meeting_id), data.meeting_url, data.join_at)
@@ -348,37 +359,33 @@ async def _publish_status(meeting_id: uuid.UUID) -> None:
             message = WSStatusMessage(data=MeetingData(**meeting.to_public_dict()))
             live_transcript_hub.publish(meeting_id, message.model_dump(mode="json"))
     except Exception as e:
-        logger.warning(f"Live status update failed for meeting {meeting_id}: {type(e).__name__}")
+        logger.warning(
+            f"Live status update failed for meeting {meeting_id}: {type(e).__name__}"
+        )
 
 
 async def _deliver_minutes(meeting: Meeting, minutes: MeetingMinutes) -> None:
+    recipient = meeting.recipient_email
+    if not recipient and meeting.calendar_event_id:
+        try:
+            inviter = await find_invitation_sender(meeting.calendar_event_id)
+            if is_allowed_recipient(inviter):
+                recipient = inviter
+                await meeting.set_recipient_email(recipient)
+        except ExternalServiceException as exc:
+            logger.warning(
+                "Could not identify the MOM recipient for meeting %s: %s",
+                meeting.meeting_id,
+                exc,
+            )
+    if not is_allowed_recipient(recipient):
+        await meeting.set_email_result(EmailStatus.SKIPPED, None)
+        return
     subject, text_body, html_body = render_minutes_email(
         meeting.title, meeting.ended_at, minutes
     )
-    fallback = settings.DEFAULT_MOM_EMAIL
-    primary = (
-        meeting.recipient_email
-        if is_allowed_recipient(meeting.recipient_email)
-        else fallback
-    )
-
     try:
-        await send_email(primary, subject, text_body, html_body)
-        status = (
-            EmailStatus.SENT if primary != fallback else EmailStatus.SENT_TO_FALLBACK
-        )
-        await meeting.set_email_result(status, primary)
-        return
-    except ExternalServiceException:
-        if primary == fallback:
-            await meeting.set_email_result(EmailStatus.FAILED, None)
-            return
-
-    logger.warning(
-        f"Primary email failed for meeting {meeting.meeting_id}, sending to fallback"
-    )
-    try:
-        await send_email(fallback, subject, text_body, html_body)
-        await meeting.set_email_result(EmailStatus.SENT_TO_FALLBACK, fallback)
+        await send_email(recipient, subject, text_body, html_body)
+        await meeting.set_email_result(EmailStatus.SENT, recipient)
     except ExternalServiceException:
         await meeting.set_email_result(EmailStatus.FAILED, None)

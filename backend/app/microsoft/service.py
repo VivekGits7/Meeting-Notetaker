@@ -8,15 +8,19 @@ import httpx
 
 from app.config import settings
 from app.error import ExternalServiceException
+
 GRAPH_URL = "https://graph.microsoft.com/v1.0"
-TEAMS_LINK = re.compile(r"https://(?:[a-z0-9-]+\.)?teams\.microsoft\.com/l/meetup-join/[^\s\"'<>]+", re.I)
+TEAMS_LINK = re.compile(
+    r"https://(?:[a-z0-9-]+\.)?teams\.microsoft\.com/l/meetup-join/[^\s\"'<>]+", re.I
+)
 
 
 def _is_teams_url(url: str) -> bool:
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     return parsed.scheme == "https" and (
-        host in {"teams.microsoft.com", "teams.live.com"} or host.endswith(".teams.microsoft.com")
+        host in {"teams.microsoft.com", "teams.live.com"}
+        or host.endswith(".teams.microsoft.com")
     )
 
 
@@ -31,9 +35,86 @@ class CalendarEvent:
     is_recurring: bool = False
 
 
+async def find_invitation_sender(event_id: str) -> str | None:
+    mailbox = quote(str(settings.TEAMS_CALENDAR_MAILBOX), safe="")
+    cutoff = datetime.now(timezone.utc) - timedelta(
+        days=settings.TEAMS_INVITE_LOOKBACK_DAYS
+    )
+    token_url = f"https://login.microsoftonline.com/{settings.MICROSOFT_TENANT_ID}/oauth2/v2.0/token"
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            auth = await client.post(
+                token_url,
+                data={
+                    "client_id": settings.MICROSOFT_CLIENT_ID,
+                    "client_secret": settings.MICROSOFT_CLIENT_SECRET,
+                    "grant_type": "client_credentials",
+                    "scope": "https://graph.microsoft.com/.default",
+                },
+            )
+            if auth.status_code != 200:
+                raise ExternalServiceException(
+                    f"Microsoft sign-in failed with HTTP {auth.status_code}"
+                )
+            headers = {
+                "Authorization": f"Bearer {auth.json()['access_token']}",
+                "Prefer": 'IdType="ImmutableId"',
+            }
+            url = f"{GRAPH_URL}/users/{mailbox}/mailFolders/inbox/messages"
+            params = {
+                "$filter": f"receivedDateTime ge {cutoff.isoformat()}",
+                "$orderby": "receivedDateTime asc",
+                "$select": "id,receivedDateTime,sender",
+                "$top": "100",
+            }
+            while url:
+                response = await client.get(url, params=params, headers=headers)
+                if response.status_code != 200:
+                    raise ExternalServiceException(
+                        f"Microsoft invitation read failed with HTTP {response.status_code}"
+                    )
+                page = response.json()
+                for message in page.get("value", []):
+                    if (
+                        message.get("@odata.type")
+                        != "#microsoft.graph.eventMessageRequest"
+                    ):
+                        continue
+                    message_id = quote(message["id"], safe="")
+                    detail = await client.get(
+                        f"{GRAPH_URL}/users/{mailbox}/messages/{message_id}",
+                        params={"$expand": "microsoft.graph.eventMessage/event"},
+                        headers=headers,
+                    )
+                    if detail.status_code != 200:
+                        raise ExternalServiceException(
+                            f"Microsoft invitation read failed with HTTP {detail.status_code}"
+                        )
+                    invitation = detail.json()
+                    if (invitation.get("event") or {}).get("id") == event_id:
+                        return (
+                            (invitation.get("sender") or {}).get("emailAddress") or {}
+                        ).get("address")
+                url = page.get("@odata.nextLink")
+                if url and not url.startswith(f"{GRAPH_URL}/"):
+                    raise ExternalServiceException(
+                        "Microsoft mailbox returned an invalid page URL"
+                    )
+                params = None
+            return None
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException(
+                "Could not read the Microsoft invitation"
+            ) from exc
+
+
 def _utc_date(value: dict) -> datetime:
     parsed = datetime.fromisoformat(value["dateTime"].replace("Z", "+00:00"))
-    return parsed.replace(tzinfo=timezone.utc) if parsed.tzinfo is None else parsed.astimezone(timezone.utc)
+    return (
+        parsed.replace(tzinfo=timezone.utc)
+        if parsed.tzinfo is None
+        else parsed.astimezone(timezone.utc)
+    )
 
 
 def _meeting_url(event: dict) -> str | None:
@@ -68,11 +149,14 @@ def parse_calendar_event(event: dict) -> CalendarEvent | None:
         start_at=start_at,
         end_at=end_at,
         organizer_email=organizer.get("address"),
-        is_recurring=bool(event.get("seriesMasterId")) or event.get("type") in {"occurrence", "exception"},
+        is_recurring=bool(event.get("seriesMasterId"))
+        or event.get("type") in {"occurrence", "exception"},
     )
 
 
-async def list_calendar_events() -> tuple[list[CalendarEvent], set[str], datetime, datetime]:
+async def list_calendar_events() -> tuple[
+    list[CalendarEvent], set[str], datetime, datetime
+]:
     now = datetime.now(timezone.utc)
     window_start = now - timedelta(hours=4)
     window_end = now + timedelta(days=settings.TEAMS_CALENDAR_LOOKAHEAD_DAYS)
@@ -90,7 +174,9 @@ async def list_calendar_events() -> tuple[list[CalendarEvent], set[str], datetim
                 },
             )
             if auth.status_code != 200:
-                raise ExternalServiceException(f"Microsoft sign-in failed with HTTP {auth.status_code}")
+                raise ExternalServiceException(
+                    f"Microsoft sign-in failed with HTTP {auth.status_code}"
+                )
             token = auth.json()["access_token"]
             url = f"{GRAPH_URL}/users/{mailbox}/calendar/calendarView"
             params = {
@@ -108,7 +194,9 @@ async def list_calendar_events() -> tuple[list[CalendarEvent], set[str], datetim
             while url:
                 response = await client.get(url, params=params, headers=headers)
                 if response.status_code != 200:
-                    raise ExternalServiceException(f"Microsoft calendar read failed with HTTP {response.status_code}")
+                    raise ExternalServiceException(
+                        f"Microsoft calendar read failed with HTTP {response.status_code}"
+                    )
                 page = response.json()
                 for raw in page.get("value", []):
                     parsed = parse_calendar_event(raw)
@@ -117,8 +205,12 @@ async def list_calendar_events() -> tuple[list[CalendarEvent], set[str], datetim
                         ids.add(parsed.event_id)
                 url = page.get("@odata.nextLink")
                 if url and not url.startswith(f"{GRAPH_URL}/"):
-                    raise ExternalServiceException("Microsoft calendar returned an invalid page URL")
+                    raise ExternalServiceException(
+                        "Microsoft calendar returned an invalid page URL"
+                    )
                 params = None
             return events, ids, window_start, window_end
         except (httpx.HTTPError, KeyError, ValueError) as exc:
-            raise ExternalServiceException("Could not read the Microsoft calendar") from exc
+            raise ExternalServiceException(
+                "Could not read the Microsoft calendar"
+            ) from exc

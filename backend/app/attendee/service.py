@@ -1,5 +1,9 @@
+import base64
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -64,12 +68,24 @@ def _transcription_settings() -> dict:
     return {"meeting_closed_captions": {}}
 
 
+@lru_cache(maxsize=1)
+def _bot_image() -> dict:
+    path = Path(settings.ATTENDEE_BOT_IMAGE_PATH)
+    if not path.is_absolute():
+        path = Path(__file__).resolve().parents[2] / path
+    return {
+        "type": "image/png",
+        "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+    }
+
+
 def build_bot_payload(
     meeting_id: str, meeting_url: str, join_at: Optional[datetime]
 ) -> dict:
     payload = {
         "meeting_url": meeting_url,
         "bot_name": settings.ATTENDEE_BOT_NAME,
+        "bot_image": _bot_image(),
         "metadata": {"meeting_id": meeting_id},
         "transcription_settings": _transcription_settings(),
         "automatic_leave_settings": {
@@ -93,6 +109,22 @@ def build_bot_payload(
     }
     if join_at:
         payload["join_at"] = join_at.isoformat()
+    meeting_host = (urlparse(meeting_url).hostname or "").lower()
+    if (
+        meeting_host == "teams.live.com"
+        or meeting_host == "teams.microsoft.com"
+        or meeting_host.endswith(".teams.microsoft.com")
+    ):
+        if settings.ATTENDEE_TEAMS_LOGIN_GROUP:
+            payload["teams_settings"] = {
+                "use_login": True,
+                "login_group_name": settings.ATTENDEE_TEAMS_LOGIN_GROUP,
+            }
+    elif settings.ATTENDEE_MEET_LOGIN_GROUP:
+        payload["google_meet_settings"] = {
+            "use_login": True,
+            "login_group_name": settings.ATTENDEE_MEET_LOGIN_GROUP,
+        }
     return payload
 
 
@@ -120,9 +152,13 @@ async def leave_bot(bot_id: str) -> None:
     await _request("POST", f"/bots/{bot_id}/leave")
 
 
-async def update_scheduled_bot(bot_id: str, meeting_url: str, join_at: datetime) -> AttendeeBot:
+async def update_scheduled_bot(
+    bot_id: str, meeting_url: str, join_at: datetime
+) -> AttendeeBot:
     response = await _request(
-        "PATCH", f"/bots/{bot_id}", json={"meeting_url": meeting_url, "join_at": join_at.isoformat()}
+        "PATCH",
+        f"/bots/{bot_id}",
+        json={"meeting_url": meeting_url, "join_at": join_at.isoformat()},
     )
     return AttendeeBot.model_validate(response.json())
 

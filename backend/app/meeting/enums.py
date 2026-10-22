@@ -20,6 +20,7 @@ class EmailStatus(str, Enum):
     SENT = "sent"
     SENT_TO_FALLBACK = "sent_to_fallback"
     FAILED = "failed"
+    SKIPPED = "skipped"
 
 
 class UtteranceSource(str, Enum):

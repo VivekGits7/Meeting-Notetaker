@@ -1,8 +1,13 @@
 import json
 import uuid
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock
 
+import pytest
+
 from app.attendee import sign_attendee_payload
+from app.auth.model import RevokedToken, User
+from app.auth.utils import create_access_token
 from app.config import settings
 from app.meeting import router as meeting_router_module
 from app.meeting.schemas import MEETING_EXAMPLE, MeetingData
@@ -12,6 +17,17 @@ VALID_BODY = {
     "title": "Sprint planning",
     "recipient_email": "vivek@tcg.com",
 }
+
+
+@pytest.fixture
+def bearer_headers(monkeypatch):
+    user = User(
+        user_id=uuid.uuid4(), full_name="TCG User", email="tcg@tcgdigital.com",
+        password_hash="unused", token_version=0, created_at=datetime.now(timezone.utc),
+    )
+    monkeypatch.setattr(User, "find_by_email", AsyncMock(return_value=user))
+    monkeypatch.setattr(RevokedToken, "is_revoked", AsyncMock(return_value=False))
+    return {"Authorization": f"Bearer {create_access_token(user.email, user.token_version)}"}
 
 
 def signed_webhook(body: dict) -> tuple[str, dict]:
@@ -38,7 +54,7 @@ async def test_health(client):
     assert response.json()["data"]["service"] == settings.APP_NAME
 
 
-async def test_create_meeting_requires_api_key(client):
+async def test_create_meeting_requires_authentication(client):
     response = await client.post("/api/meetings", json=VALID_BODY)
     assert response.status_code == 401
     assert response.json()["error"]["code"] == "UNAUTHORIZED"
@@ -73,6 +89,45 @@ async def test_create_meeting_returns_201(client, api_headers, monkeypatch):
 
     assert response.status_code == 201
     assert response.json()["data"]["bot_id"] == MEETING_EXAMPLE["bot_id"]
+    assert meeting_router_module.create_meeting.await_args.args[1] == "vivek@tcg.com"
+
+
+async def test_signed_in_creator_receives_own_minutes(client, bearer_headers, monkeypatch):
+    create = AsyncMock(return_value=MeetingData(**MEETING_EXAMPLE))
+    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
+
+    response = await client.post(
+        "/api/meetings",
+        json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
+        headers=bearer_headers,
+    )
+
+    assert response.status_code == 201
+    assert create.await_args.args[1] == "tcg@tcgdigital.com"
+
+
+async def test_signed_in_creator_cannot_redirect_minutes(client, bearer_headers, monkeypatch):
+    create = AsyncMock()
+    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
+
+    response = await client.post("/api/meetings", json=VALID_BODY, headers=bearer_headers)
+
+    assert response.status_code == 400
+    create.assert_not_awaited()
+
+
+async def test_api_key_cannot_create_meeting_without_recipient(client, api_headers, monkeypatch):
+    create = AsyncMock()
+    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
+
+    response = await client.post(
+        "/api/meetings",
+        json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
+        headers=api_headers,
+    )
+
+    assert response.status_code == 400
+    create.assert_not_awaited()
 
 
 async def test_list_meetings_requires_api_key(client):

@@ -21,13 +21,14 @@ def _is_valid_api_key(api_key: Optional[str]) -> bool:
 async def require_user_or_api_key(
     api_key: Optional[str] = Security(api_key_header),
     token: Optional[str] = Depends(oauth2_scheme),
-) -> None:
+) -> Optional[User]:
     if _is_valid_api_key(api_key):
-        return
+        return None
     if token:
-        await get_current_user(await get_token_payload(token))
-        return
-    raise UnauthorizedException("Invalid or missing API key" if api_key else "Please log in to continue")
+        return await get_current_user(await get_token_payload(token))
+    raise UnauthorizedException(
+        "Invalid or missing API key" if api_key else "Please log in to continue"
+    )
 
 
 async def authenticate_ws(token: object) -> Optional[User]:

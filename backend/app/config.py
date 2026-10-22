@@ -20,9 +20,15 @@ class Settings(BaseSettings):
     )
 
     # AUTH
-    JWT_SECRET_KEY: str = Field(default="change-me", description="Secret used to sign access tokens")
-    JWT_ALGORITHM: str = Field(default="HS256", description="Access token signing algorithm")
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(default=1440, ge=1, description="Access token lifetime in minutes")
+    JWT_SECRET_KEY: str = Field(
+        default="change-me", description="Secret used to sign access tokens"
+    )
+    JWT_ALGORITHM: str = Field(
+        default="HS256", description="Access token signing algorithm"
+    )
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = Field(
+        default=1440, ge=1, description="Access token lifetime in minutes"
+    )
     SIGNUP_EMAIL_DOMAINS: List[str] = Field(
         default=["tcgdigital.com"], description="Email domains allowed to sign up"
     )
@@ -48,6 +54,15 @@ class Settings(BaseSettings):
     ATTENDEE_BOT_NAME: str = Field(
         default="TCG Notetaker", description="Name shown in the meeting"
     )
+    ATTENDEE_BOT_IMAGE_PATH: str = Field(
+        default="assets/bot-avatar.png", description="Image shown by the meeting bot"
+    )
+    ATTENDEE_TEAMS_LOGIN_GROUP: str = Field(
+        default="", description="Teams bot login group"
+    )
+    ATTENDEE_MEET_LOGIN_GROUP: str = Field(
+        default="", description="Google Meet bot login group"
+    )
     ATTENDEE_TIMEOUT_SECONDS: int = Field(
         default=30, description="HTTP timeout for Attendee calls"
     )
@@ -55,7 +70,10 @@ class Settings(BaseSettings):
         default="closed_captions", description="Transcript source"
     )
     OPENAI_TRANSCRIPTION_MODEL: Literal[
-        "gpt-transcribe", "gpt-4o-transcribe", "gpt-4o-mini-transcribe", "gpt-4o-transcribe-diarize"
+        "gpt-transcribe",
+        "gpt-4o-transcribe",
+        "gpt-4o-mini-transcribe",
+        "gpt-4o-transcribe-diarize",
     ] = Field(default="gpt-transcribe", description="OpenAI speech-to-text model")
     DEEPGRAM_MODEL: str = Field(
         default="nova-3", description="Deepgram model when provider is deepgram"
@@ -78,10 +96,10 @@ class Settings(BaseSettings):
         default=600, description="Leave if nobody admits the bot"
     )
     BOT_SILENCE_TIMEOUT_SECONDS: int = Field(
-        default=900, description="Leave after this much silence"
+        default=600, description="Leave after this much silence"
     )
     BOT_SILENCE_ACTIVATE_AFTER_SECONDS: int = Field(
-        default=1200, description="Silence check starts after this"
+        default=120, description="Silence check starts after this"
     )
     BOT_MAX_UPTIME_SECONDS: int = Field(
         default=14400, description="Hard cap on bot runtime"
@@ -102,23 +120,42 @@ class Settings(BaseSettings):
         default=10, gt=0, description="Seconds a socket gets to send its login token"
     )
     LIVE_TRANSCRIPT_PING_SECONDS: float = Field(
-        default=25, gt=0, description="Keep alive interval, the login is checked again on each one"
+        default=25,
+        gt=0,
+        description="Keep alive interval, the login is checked again on each one",
     )
     LIVE_TRANSCRIPT_QUEUE_SIZE: int = Field(
-        default=500, ge=10, description="Events buffered per socket before it gets a fresh snapshot"
+        default=500,
+        ge=10,
+        description="Events buffered per socket before it gets a fresh snapshot",
     )
 
     # MICROSOFT TEAMS CALENDAR
-    MICROSOFT_TENANT_ID: str = Field(default="", description="Microsoft Entra tenant ID")
+    MICROSOFT_TENANT_ID: str = Field(
+        default="", description="Microsoft Entra tenant ID"
+    )
     MICROSOFT_CLIENT_ID: str = Field(default="", description="Microsoft Entra app ID")
-    MICROSOFT_CLIENT_SECRET: str = Field(default="", description="Microsoft Entra app secret")
-    TEAMS_CALENDAR_ENABLED: bool = Field(default=False, description="Watch the notetaker mailbox calendar")
+    MICROSOFT_CLIENT_SECRET: str = Field(
+        default="", description="Microsoft Entra app secret"
+    )
+    TEAMS_CALENDAR_ENABLED: bool = Field(
+        default=False, description="Watch the notetaker mailbox calendar"
+    )
     TEAMS_CALENDAR_MAILBOX: EmailStr = Field(
         default="MOM@tcgdigital.com", description="Mailbox invited to Teams meetings"
     )
-    TEAMS_CALENDAR_POLL_SECONDS: int = Field(default=60, ge=15, description="Calendar check interval in seconds")
-    TEAMS_CALENDAR_LOOKAHEAD_DAYS: int = Field(default=28, ge=1, le=28, description="Days of future meetings to check")
-    TEAMS_CALENDAR_SKIP_RECURRING: bool = Field(default=True, description="Skip invites that belong to a recurring series")
+    TEAMS_CALENDAR_POLL_SECONDS: int = Field(
+        default=60, ge=15, description="Calendar check interval in seconds"
+    )
+    TEAMS_CALENDAR_LOOKAHEAD_DAYS: int = Field(
+        default=28, ge=1, le=28, description="Days of future meetings to check"
+    )
+    TEAMS_CALENDAR_SKIP_RECURRING: bool = Field(
+        default=True, description="Skip invites that belong to a recurring series"
+    )
+    TEAMS_INVITE_LOOKBACK_DAYS: int = Field(
+        default=90, ge=1, description="Days to search for the invitation sender"
+    )
 
     # OPENAI
     OPENAI_API_KEY: str = Field(default="", description="OpenAI API key")
@@ -149,10 +186,8 @@ class Settings(BaseSettings):
         default="TCG Meeting Notes", description="Sender display name"
     )
     ALLOWED_EMAIL_DOMAINS: List[str] = Field(
-        default=["tcg.com"], description="Domains allowed to receive minutes"
-    )
-    DEFAULT_MOM_EMAIL: EmailStr = Field(
-        default="meetings@tcg.com", description="Fallback recipient for minutes"
+        default=["tcg.com", "tcgdigital.com"],
+        description="Domains allowed to receive minutes",
     )
 
     @model_validator(mode="after")
@@ -162,13 +197,19 @@ class Settings(BaseSettings):
         if sender_domain not in allowed:
             raise ValueError(f"SMTP_FROM_EMAIL must be on one of {sorted(allowed)}")
         self.ALLOWED_EMAIL_DOMAINS = sorted(allowed)
-        self.SIGNUP_EMAIL_DOMAINS = sorted({d.lower().lstrip("@") for d in self.SIGNUP_EMAIL_DOMAINS})
+        self.SIGNUP_EMAIL_DOMAINS = sorted(
+            {d.lower().lstrip("@") for d in self.SIGNUP_EMAIL_DOMAINS}
+        )
         return self
 
     @model_validator(mode="after")
     def validate_jwt_secret(self) -> "Settings":
-        if self.is_production and (self.JWT_SECRET_KEY == "change-me" or len(self.JWT_SECRET_KEY) < 32):
-            raise ValueError("JWT_SECRET_KEY must be a random string of at least 32 characters in production")
+        if self.is_production and (
+            self.JWT_SECRET_KEY == "change-me" or len(self.JWT_SECRET_KEY) < 32
+        ):
+            raise ValueError(
+                "JWT_SECRET_KEY must be a random string of at least 32 characters in production"
+            )
         return self
 
     @property

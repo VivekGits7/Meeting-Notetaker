@@ -41,8 +41,21 @@ def test_payload_has_auto_leave_webhooks_and_metadata(monkeypatch):
         "bot.state_change",
     }
     assert payload["metadata"] == {"meeting_id": "meeting-1"}
+    assert payload["bot_image"]["type"] == "image/png"
+    assert payload["bot_image"]["data"].startswith("iVBOR")
     assert payload["transcription_settings"] == {"meeting_closed_captions": {}}
     assert "join_at" not in payload
+
+
+def test_payload_enables_configured_signed_in_bot_accounts(monkeypatch):
+    monkeypatch.setattr(settings, "ATTENDEE_TEAMS_LOGIN_GROUP", "TCG Teams Bot")
+    monkeypatch.setattr(settings, "ATTENDEE_MEET_LOGIN_GROUP", "TCG Meet Bot")
+
+    teams = build_bot_payload("meeting-1", "https://teams.microsoft.com/l/meetup-join/abc", None)
+    meet = build_bot_payload("meeting-2", "https://meet.google.com/abc-defg-hij", None)
+
+    assert teams["teams_settings"] == {"use_login": True, "login_group_name": "TCG Teams Bot"}
+    assert meet["google_meet_settings"] == {"use_login": True, "login_group_name": "TCG Meet Bot"}
 
 
 def test_payload_includes_join_at_and_deepgram(monkeypatch):

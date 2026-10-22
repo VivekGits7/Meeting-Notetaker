@@ -16,6 +16,7 @@ from fastapi import (
 )
 
 from app.attendee import AttendeeWebhookEnvelope, verify_attendee_signature
+from app.auth.model import User
 from app.common import (
     COMMON_ERROR_RESPONSES,
     BadGatewayResponse,
@@ -37,6 +38,7 @@ from app.error import (
 )
 from app.limiter import limiter
 from app.logger import get_logger
+from app.mail import is_allowed_recipient
 from app.meeting.enums import MeetingPlatform, MeetingSortBy, MeetingStatus
 from app.meeting.schemas import (
     CreateMeetingRequest,
@@ -174,20 +176,26 @@ async def list_meetings_endpoint(
 )
 @limiter.limit("20/minute")
 async def create_meeting_endpoint(
-    request: Request, data: CreateMeetingRequest
+    request: Request, data: CreateMeetingRequest,
+    actor: Optional[User] = Depends(require_user_or_api_key),
 ) -> CreateMeetingResponse:
     """
     Save a meeting and send the notetaker bot to it.
 
     - **meeting_url**: required, a Google Meet or Microsoft Teams link
     - **title**: required, 2 to 255 chars, used in the minutes email subject
-    - **recipient_email**: optional, gets the minutes when it is on an allowed domain, otherwise the default address is used
+    - **recipient_email**: required for API key callers, must be on an allowed domain; signed-in users receive their own minutes
     - **join_at**: optional, ISO 8601 with timezone, the bot joins at this time, empty means join now
     - needs a logged in Bearer token or the **X-API-Key** header
     - the bot leaves on its own 30 seconds after everyone else leaves
     """
     try:
-        meeting = await create_meeting(data)
+        if actor is not None and data.recipient_email and data.recipient_email.lower() != actor.email.lower():
+            raise BadRequestException("Minutes can only be sent to the user who created the meeting")
+        recipient = actor.email if actor is not None else data.recipient_email
+        if not is_allowed_recipient(recipient):
+            raise BadRequestException("A recipient on an allowed domain is required")
+        meeting = await create_meeting(data, recipient)
         message = (
             "Bot scheduled for the meeting"
             if data.join_at

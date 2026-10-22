@@ -40,6 +40,37 @@ def test_graph_event_uses_teams_url_from_body():
     assert parsed.organizer_email == meeting.organizer_email
 
 
+async def test_invitation_sender_is_matched_to_calendar_event(monkeypatch):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "test-token"})
+        if request.url.path.endswith("/inbox/messages"):
+            return httpx.Response(200, json={"value": [{
+                "id": "message-1", "@odata.type": "#microsoft.graph.eventMessageRequest"
+            }]})
+        return httpx.Response(200, json={
+            "event": {"id": "graph-event-1"},
+            "sender": {"emailAddress": {"address": "inviter@tcg.com"}},
+        })
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(
+        microsoft_service.httpx, "AsyncClient",
+        lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs),
+    )
+    monkeypatch.setattr(microsoft_service.settings, "MICROSOFT_TENANT_ID", "test-tenant")
+    monkeypatch.setattr(microsoft_service.settings, "MICROSOFT_CLIENT_ID", "test-client")
+    monkeypatch.setattr(microsoft_service.settings, "MICROSOFT_CLIENT_SECRET", "test-secret")
+
+    sender = await microsoft_service.find_invitation_sender("graph-event-1")
+
+    assert sender == "inviter@tcg.com"
+    assert requests[2].url.params["$expand"] == "microsoft.graph.eventMessage/event"
+
+
 async def test_graph_calendar_reads_every_page(monkeypatch):
     meeting = event()
     requests = []
@@ -90,11 +121,12 @@ async def test_new_calendar_event_creates_one_scheduled_bot(monkeypatch):
     monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", find)
     monkeypatch.setattr(calendar.Meeting, "create_from_calendar", insert)
     monkeypatch.setattr(calendar, "create_bot", create)
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcg.com"))
 
     await calendar._schedule_event(event())
 
     insert.assert_awaited_once()
-    assert insert.await_args.args[3] == "vivek@tcg.com"
+    assert insert.await_args.args[3] == "sender@tcg.com"
     assert create.await_args.args[0]["join_at"]
     meeting.set_bot.assert_awaited_once_with("bot-1", "scheduled")
 

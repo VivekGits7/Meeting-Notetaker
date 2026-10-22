@@ -40,6 +40,7 @@ def make_meeting(**overrides) -> Meeting:
         "update_progress",
         "mark_status",
         "save_minutes",
+        "set_recipient_email",
         "set_email_result",
     ):
         setattr(meeting, method, AsyncMock())
@@ -81,6 +82,20 @@ async def test_old_bot_webhook_is_ignored_after_calendar_reschedule(monkeypatch)
 
 
 class TestDeliverMinutes:
+    async def test_calendar_inviter_is_rechecked_before_email(self, monkeypatch):
+        meeting = make_meeting(recipient_email=None, calendar_event_id="graph-event-1")
+        monkeypatch.setattr(
+            meeting_service, "find_invitation_sender", AsyncMock(return_value="inviter@tcg.com")
+        )
+        send = AsyncMock()
+        monkeypatch.setattr(meeting_service, "send_email", send)
+
+        await meeting_service._deliver_minutes(meeting, MINUTES)
+
+        meeting.set_recipient_email.assert_awaited_once_with("inviter@tcg.com")
+        send.assert_awaited_once()
+        assert send.await_args.args[0] == "inviter@tcg.com"
+
     async def test_sends_to_allowed_recipient(self, monkeypatch):
         send = AsyncMock()
         monkeypatch.setattr(meeting_service, "send_email", send)
@@ -94,31 +109,28 @@ class TestDeliverMinutes:
         )
 
     @pytest.mark.parametrize("recipient", ["vivek@gmail.com", None])
-    async def test_off_domain_or_missing_goes_to_default(self, monkeypatch, recipient):
+    async def test_off_domain_or_missing_recipient_skips_email(self, monkeypatch, recipient):
         send = AsyncMock()
         monkeypatch.setattr(meeting_service, "send_email", send)
         meeting = make_meeting(recipient_email=recipient)
 
         await meeting_service._deliver_minutes(meeting, MINUTES)
 
-        assert send.await_args.args[0] == "meetings@tcg.com"
+        send.assert_not_awaited()
         meeting.set_email_result.assert_awaited_once_with(
-            EmailStatus.SENT_TO_FALLBACK, "meetings@tcg.com"
+            EmailStatus.SKIPPED, None
         )
 
-    async def test_primary_failure_falls_back_to_default(self, monkeypatch):
-        send = AsyncMock(side_effect=[ExternalServiceException(), None])
+    async def test_primary_failure_does_not_send_elsewhere(self, monkeypatch):
+        send = AsyncMock(side_effect=ExternalServiceException())
         monkeypatch.setattr(meeting_service, "send_email", send)
         meeting = make_meeting()
 
         await meeting_service._deliver_minutes(meeting, MINUTES)
 
-        assert [call.args[0] for call in send.await_args_list] == [
-            "vivek@tcg.com",
-            "meetings@tcg.com",
-        ]
+        assert [call.args[0] for call in send.await_args_list] == ["vivek@tcg.com"]
         meeting.set_email_result.assert_awaited_once_with(
-            EmailStatus.SENT_TO_FALLBACK, "meetings@tcg.com"
+            EmailStatus.FAILED, None
         )
 
     async def test_both_failures_mark_email_failed(self, monkeypatch):

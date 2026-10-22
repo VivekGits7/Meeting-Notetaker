@@ -57,7 +57,7 @@ class CreateMeetingRequest(BaseModel):
     )
     recipient_email: Optional[EmailStr] = Field(
         default=None,
-        description="Who gets the minutes, must be on an allowed domain",
+        description="MOM recipient for API key callers, must be on an allowed domain",
         examples=["tcg@tcgdigital.com"],
     )
     join_at: Optional[datetime] = Field(
@@ -171,9 +171,7 @@ class UtteranceData(BaseModel):
         description="Line UUID, stays the same when a live line is updated",
         examples=["9b2e4c1a-6f0d-4a8e-b6f1-2d7c5e8a9f30"],
     )
-    speaker_name: str = Field(
-        ..., description="Speaker name", examples=["TCG User"]
-    )
+    speaker_name: str = Field(..., description="Speaker name", examples=["TCG User"])
     speaker_is_host: bool = Field(
         ..., description="Whether the speaker is the host", examples=[True]
     )
@@ -295,12 +293,18 @@ LIVE_UTTERANCE_EXAMPLE = {
 
 
 class LiveTranscriptData(BaseModel):
-    meeting: MeetingData = Field(..., description="Meeting details at the time of the snapshot")
-    utterances: List[UtteranceData] = Field(..., description="Every transcript line so far, in order")
+    meeting: MeetingData = Field(
+        ..., description="Meeting details at the time of the snapshot"
+    )
+    utterances: List[UtteranceData] = Field(
+        ..., description="Every transcript line so far, in order"
+    )
 
 
 class WSSnapshotMessage(BaseModel):
-    type: Literal["snapshot"] = Field("snapshot", description="Full transcript, replace what the client shows")
+    type: Literal["snapshot"] = Field(
+        "snapshot", description="Full transcript, replace what the client shows"
+    )
     data: LiveTranscriptData = Field(..., description="Meeting and transcript")
 
     model_config = ConfigDict(
@@ -308,7 +312,11 @@ class WSSnapshotMessage(BaseModel):
             "example": {
                 "type": "snapshot",
                 "data": {
-                    "meeting": {**MEETING_EXAMPLE, "status": "in_progress", "bot_state": "joined_recording"},
+                    "meeting": {
+                        **MEETING_EXAMPLE,
+                        "status": "in_progress",
+                        "bot_state": "joined_recording",
+                    },
                     "utterances": [LIVE_UTTERANCE_EXAMPLE],
                 },
             }
@@ -317,21 +325,35 @@ class WSSnapshotMessage(BaseModel):
 
 
 class WSUtteranceMessage(BaseModel):
-    type: Literal["utterance"] = Field("utterance", description="A new line, or an update to a line with the same utterance_id")
+    type: Literal["utterance"] = Field(
+        "utterance",
+        description="A new line, or an update to a line with the same utterance_id",
+    )
     data: UtteranceData = Field(..., description="Transcript line")
 
     model_config = ConfigDict(
-        json_schema_extra={"example": {"type": "utterance", "data": LIVE_UTTERANCE_EXAMPLE}}
+        json_schema_extra={
+            "example": {"type": "utterance", "data": LIVE_UTTERANCE_EXAMPLE}
+        }
     )
 
 
 class WSStatusMessage(BaseModel):
-    type: Literal["status"] = Field("status", description="Meeting status, bot state or email status changed")
+    type: Literal["status"] = Field(
+        "status", description="Meeting status, bot state or email status changed"
+    )
     data: MeetingData = Field(..., description="Meeting details after the change")
 
     model_config = ConfigDict(
         json_schema_extra={
-            "example": {"type": "status", "data": {**MEETING_EXAMPLE, "status": "completed", "bot_state": "ended"}}
+            "example": {
+                "type": "status",
+                "data": {
+                    **MEETING_EXAMPLE,
+                    "status": "completed",
+                    "bot_state": "ended",
+                },
+            }
         }
     )
 
@@ -343,9 +365,17 @@ class WSPingMessage(BaseModel):
 
 
 class WSFailedMessage(BaseModel):
-    type: Literal["failed"] = Field("failed", description="The socket is about to close")
-    message: str = Field(..., description="Why the socket is closing", examples=["Please log in to continue"])
+    type: Literal["failed"] = Field(
+        "failed", description="The socket is about to close"
+    )
+    message: str = Field(
+        ...,
+        description="Why the socket is closing",
+        examples=["Please log in to continue"],
+    )
 
     model_config = ConfigDict(
-        json_schema_extra={"example": {"type": "failed", "message": "Please log in to continue"}}
+        json_schema_extra={
+            "example": {"type": "failed", "message": "Please log in to continue"}
+        }
     )

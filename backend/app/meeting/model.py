@@ -408,6 +408,14 @@ class Meeting:
         )
         self.email_status, self.email_sent_to = email_status.value, email_sent_to
 
+    async def set_recipient_email(self, recipient_email: str) -> None:
+        await execute_command(
+            "UPDATE meetings SET recipient_email = $2, updated_at = NOW() WHERE meeting_id = $1",
+            self.meeting_id,
+            recipient_email,
+        )
+        self.recipient_email = recipient_email
+
     def to_dict(self) -> dict:
         return {
             "meeting_id": str(self.meeting_id),

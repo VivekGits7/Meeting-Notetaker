@@ -8,26 +8,17 @@ from app.mail import is_allowed_recipient, send_email
 from app.mail import service as mail_service
 
 
-def test_configured_fallback_can_be_outside_recipient_domains():
+def test_sender_must_be_on_an_allowed_domain():
     config = Settings(
         SMTP_FROM_EMAIL="mom@tcgdigital.com",
         ALLOWED_EMAIL_DOMAINS=["tcgdigital.com"],
-        DEFAULT_MOM_EMAIL="fallback@gmail.com",
     )
-    assert config.DEFAULT_MOM_EMAIL == "fallback@gmail.com"
+    assert config.SMTP_FROM_EMAIL == "mom@tcgdigital.com"
 
     with pytest.raises(ValidationError, match="SMTP_FROM_EMAIL must be on one of"):
         Settings(
             SMTP_FROM_EMAIL="mom@gmail.com",
             ALLOWED_EMAIL_DOMAINS=["tcgdigital.com"],
-            DEFAULT_MOM_EMAIL="fallback@gmail.com",
-        )
-
-    with pytest.raises(ValidationError):
-        Settings(
-            SMTP_FROM_EMAIL="mom@tcgdigital.com",
-            ALLOWED_EMAIL_DOMAINS=["tcgdigital.com"],
-            DEFAULT_MOM_EMAIL="not-an-email",
         )
 
 
@@ -35,6 +26,7 @@ def test_configured_fallback_can_be_outside_recipient_domains():
     "email, allowed",
     [
         ("vivek@tcg.com", True),
+        ("vivek@tcgdigital.com", True),
         ("Vivek@TCG.COM", True),
         ("vivek@gmail.com", False),
         ("vivek@tcg.com.evil.io", False),

@@ -13,7 +13,6 @@ import {
   FileText,
   Link2,
   LoaderCircle,
-  Mail,
   Mic2,
   Play,
   RefreshCw,
@@ -31,6 +30,7 @@ import {
   regenerateMinutes,
 } from '@/meeting/Meetingapi';
 import { DateTimePicker } from '@/components/DateTimePicker';
+import { useAuth } from '@/auth/AuthProvider';
 import { StudioHeader } from '@/components/StudioHeader';
 import { formatClock, formatElapsed, groupTranscript, transcriptStart } from '@/meeting/transcript';
 import type { MeetingDetail, MeetingListResponse, MeetingStatus, Minutes } from '@/meeting/types';
@@ -106,7 +106,7 @@ function App() {
   const navigate = useNavigate();
   const [title, setTitle] = useState('');
   const [meetingUrl, setMeetingUrl] = useState('');
-  const [recipientEmail, setRecipientEmail] = useState('');
+  const { user } = useAuth();
   const [joinMode, setJoinMode] = useState<'now' | 'later'>('now');
   const [joinAt, setJoinAt] = useState('');
   const [sessionQuery, setSessionQuery] = useState('');
@@ -205,7 +205,6 @@ function App() {
       const response = await createMeeting({
         title: title.trim(),
         meeting_url: meetingUrl.trim(),
-        recipient_email: recipientEmail.trim() || null,
         join_at: joinMode === 'later' ? new Date(joinAt).toISOString() : null,
       });
       const created = response.data;
@@ -276,7 +275,7 @@ function App() {
               <form onSubmit={handleCreate}>
                 <div className="field"><label htmlFor="meeting-title">Meeting title <span>REQUIRED</span></label><input id="meeting-title" value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Product planning" minLength={2} maxLength={255} required /></div>
                 <div className="field"><label htmlFor="meeting-url">Meeting link <span>REQUIRED</span></label><div className="input-icon"><Link2 size={18} /><input id="meeting-url" type="url" value={meetingUrl} onChange={(event) => setMeetingUrl(event.target.value)} placeholder="https://meet.google.com/..." required /></div></div>
-                <div className="field"><label htmlFor="recipient-email">Minutes recipient <span>OPTIONAL</span></label><div className="input-icon"><Mail size={18} /><input id="recipient-email" type="email" value={recipientEmail} onChange={(event) => setRecipientEmail(event.target.value)} placeholder="you@company.com" /></div><p className="field-help">Use an allowed domain. Otherwise the backend sends to its default address.</p></div>
+                <div className="field"><span className="field-label">Minutes recipient</span><p className="field-help">MOM will be emailed only to {user?.email || 'your signed-in email'}.</p></div>
                 <fieldset className="schedule-field"><legend>When should the bot join?</legend><div className="choice-group"><label className={joinMode === 'now' ? 'choice active' : 'choice'}><input type="radio" name="join-mode" checked={joinMode === 'now'} onChange={() => setJoinMode('now')} /><Play size={16} fill="currentColor" /> Join now</label><label className={joinMode === 'later' ? 'choice active' : 'choice'}><input type="radio" name="join-mode" checked={joinMode === 'later'} onChange={() => setJoinMode('later')} /><CalendarClock size={17} /> Schedule</label></div>{joinMode === 'later' && <DateTimePicker label="Scheduled join time" value={joinAt} onChange={setJoinAt} />}</fieldset>
                 <button className="primary-button" type="submit" disabled={pending !== null}>{pending === 'create' ? <><LoaderCircle size={19} className="spin" /> Creating meeting...</> : <><Send size={18} /> Send the bot <ArrowUpRight size={19} /></>}</button>
                 <p className="form-footnote">The bot joins your call and leaves automatically after everyone else.</p>
