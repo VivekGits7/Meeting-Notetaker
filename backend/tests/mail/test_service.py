@@ -25,11 +25,12 @@ def test_sender_must_be_on_an_allowed_domain():
 @pytest.mark.parametrize(
     "email, allowed",
     [
-        ("vivek@tcg.com", True),
         ("vivek@tcgdigital.com", True),
-        ("Vivek@TCG.COM", True),
+        ("Vivek@TCGDigital.COM", True),
+        ("vivek@tcg.com", False),
+        ("vivek@mail.tcgdigital.com", False),
         ("vivek@gmail.com", False),
-        ("vivek@tcg.com.evil.io", False),
+        ("vivek@tcgdigital.com.evil.io", False),
         ("not-an-email", False),
         (None, False),
         ("", False),
@@ -37,6 +38,14 @@ def test_sender_must_be_on_an_allowed_domain():
 )
 def test_is_allowed_recipient(email, allowed):
     assert is_allowed_recipient(email) is allowed
+
+
+def test_signup_domains_do_not_widen_minutes_recipients(monkeypatch):
+    monkeypatch.setattr(
+        mail_service.settings, "SIGNUP_EMAIL_DOMAINS", ["tcgdigital.com", "partner.com"]
+    )
+
+    assert is_allowed_recipient("vivek@partner.com") is False
 
 
 async def test_send_email_builds_message_from_verified_sender(monkeypatch):
@@ -47,10 +56,10 @@ async def test_send_email_builds_message_from_verified_sender(monkeypatch):
         sent["kwargs"] = kwargs
 
     monkeypatch.setattr(mail_service.aiosmtplib, "send", fake_send)
-    await send_email("vivek@tcg.com", "MOM: Sprint", "plain", "<p>html</p>")
+    await send_email("vivek@tcgdigital.com", "MOM: Sprint", "plain", "<p>html</p>")
 
-    assert sent["message"]["To"] == "vivek@tcg.com"
-    assert "mom@tcg.com" in sent["message"]["From"]
+    assert sent["message"]["To"] == "vivek@tcgdigital.com"
+    assert "mom@tcgdigital.com" in sent["message"]["From"]
     assert sent["message"]["Subject"] == "MOM: Sprint"
 
 
@@ -60,4 +69,4 @@ async def test_send_email_failure_raises_502(monkeypatch):
 
     monkeypatch.setattr(mail_service.aiosmtplib, "send", failing_send)
     with pytest.raises(ExternalServiceException):
-        await send_email("vivek@tcg.com", "subject", "plain", "<p>html</p>")
+        await send_email("vivek@tcgdigital.com", "subject", "plain", "<p>html</p>")

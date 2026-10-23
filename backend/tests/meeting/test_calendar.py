@@ -18,7 +18,7 @@ def event(start_offset_minutes=10):
         meeting_url="https://teams.microsoft.com/l/meetup-join/abc?context=xyz",
         start_at=start,
         end_at=start + timedelta(minutes=30),
-        organizer_email="vivek@tcg.com",
+        organizer_email="vivek@tcgdigital.com",
     )
 
 
@@ -53,7 +53,7 @@ async def test_invitation_sender_is_matched_to_calendar_event(monkeypatch):
             }]})
         return httpx.Response(200, json={
             "event": {"id": "graph-event-1"},
-            "sender": {"emailAddress": {"address": "inviter@tcg.com"}},
+            "sender": {"emailAddress": {"address": "inviter@tcgdigital.com"}},
         })
 
     real_client = httpx.AsyncClient
@@ -67,7 +67,7 @@ async def test_invitation_sender_is_matched_to_calendar_event(monkeypatch):
 
     sender = await microsoft_service.find_invitation_sender("graph-event-1")
 
-    assert sender == "inviter@tcg.com"
+    assert sender == "inviter@tcgdigital.com"
     assert requests[2].url.params["$expand"] == "microsoft.graph.eventMessage/event"
 
 
@@ -121,14 +121,47 @@ async def test_new_calendar_event_creates_one_scheduled_bot(monkeypatch):
     monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", find)
     monkeypatch.setattr(calendar.Meeting, "create_from_calendar", insert)
     monkeypatch.setattr(calendar, "create_bot", create)
-    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcg.com"))
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcgdigital.com"))
 
     await calendar._schedule_event(event())
 
     insert.assert_awaited_once()
-    assert insert.await_args.args[3] == "sender@tcg.com"
+    assert insert.await_args.args[3] == "sender@tcgdigital.com"
     assert create.await_args.args[0]["join_at"]
     meeting.set_bot.assert_awaited_once_with("bot-1", "scheduled")
+
+
+async def test_off_domain_inviter_is_not_saved_as_recipient(monkeypatch):
+    meeting = SimpleNamespace(
+        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
+    )
+    insert = AsyncMock(return_value=meeting)
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(calendar.Meeting, "create_from_calendar", insert)
+    monkeypatch.setattr(calendar, "create_bot", AsyncMock(return_value=SimpleNamespace(id="bot-1", state="scheduled")))
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcg.com"))
+
+    await calendar._schedule_event(event())
+
+    assert insert.await_args.args[3] is None
+
+
+async def test_invite_to_running_meeting_sends_bot_now(monkeypatch):
+    meeting = SimpleNamespace(
+        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
+    )
+    create = AsyncMock(return_value=SimpleNamespace(id="bot-1", state="joining"))
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(calendar.Meeting, "create_from_calendar", AsyncMock(return_value=meeting))
+    monkeypatch.setattr(calendar, "create_bot", create)
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcgdigital.com"))
+
+    await calendar._schedule_event(event(start_offset_minutes=-10))
+
+    assert "join_at" not in create.await_args.args[0]
+    meeting.mark_status.assert_awaited_once_with(MeetingStatus.JOINING)
 
 
 async def test_existing_event_does_not_reschedule_at_start(monkeypatch):

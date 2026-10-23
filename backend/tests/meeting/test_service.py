@@ -29,7 +29,7 @@ def make_meeting(**overrides) -> Meeting:
         "bot_id": "bot_1",
         "bot_state": "joined_recording",
         "status": MeetingStatus.IN_PROGRESS.value,
-        "recipient_email": "vivek@tcg.com",
+        "recipient_email": "vivek@tcgdigital.com",
         "email_status": EmailStatus.PENDING.value,
         "created_at": datetime.now(timezone.utc),
     }
@@ -85,6 +85,20 @@ class TestDeliverMinutes:
     async def test_calendar_inviter_is_rechecked_before_email(self, monkeypatch):
         meeting = make_meeting(recipient_email=None, calendar_event_id="graph-event-1")
         monkeypatch.setattr(
+            meeting_service, "find_invitation_sender", AsyncMock(return_value="inviter@tcgdigital.com")
+        )
+        send = AsyncMock()
+        monkeypatch.setattr(meeting_service, "send_email", send)
+
+        await meeting_service._deliver_minutes(meeting, MINUTES)
+
+        meeting.set_recipient_email.assert_awaited_once_with("inviter@tcgdigital.com")
+        send.assert_awaited_once()
+        assert send.await_args.args[0] == "inviter@tcgdigital.com"
+
+    async def test_off_domain_calendar_inviter_gets_no_email(self, monkeypatch):
+        meeting = make_meeting(recipient_email=None, calendar_event_id="graph-event-1")
+        monkeypatch.setattr(
             meeting_service, "find_invitation_sender", AsyncMock(return_value="inviter@tcg.com")
         )
         send = AsyncMock()
@@ -92,9 +106,9 @@ class TestDeliverMinutes:
 
         await meeting_service._deliver_minutes(meeting, MINUTES)
 
-        meeting.set_recipient_email.assert_awaited_once_with("inviter@tcg.com")
-        send.assert_awaited_once()
-        assert send.await_args.args[0] == "inviter@tcg.com"
+        meeting.set_recipient_email.assert_not_awaited()
+        send.assert_not_awaited()
+        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SKIPPED, None)
 
     async def test_sends_to_allowed_recipient(self, monkeypatch):
         send = AsyncMock()
@@ -103,12 +117,12 @@ class TestDeliverMinutes:
 
         await meeting_service._deliver_minutes(meeting, MINUTES)
 
-        assert send.await_args.args[0] == "vivek@tcg.com"
+        assert send.await_args.args[0] == "vivek@tcgdigital.com"
         meeting.set_email_result.assert_awaited_once_with(
-            EmailStatus.SENT, "vivek@tcg.com"
+            EmailStatus.SENT, "vivek@tcgdigital.com"
         )
 
-    @pytest.mark.parametrize("recipient", ["vivek@gmail.com", None])
+    @pytest.mark.parametrize("recipient", ["vivek@gmail.com", "vivek@tcg.com", None])
     async def test_off_domain_or_missing_recipient_skips_email(self, monkeypatch, recipient):
         send = AsyncMock()
         monkeypatch.setattr(meeting_service, "send_email", send)
@@ -128,7 +142,7 @@ class TestDeliverMinutes:
 
         await meeting_service._deliver_minutes(meeting, MINUTES)
 
-        assert [call.args[0] for call in send.await_args_list] == ["vivek@tcg.com"]
+        assert [call.args[0] for call in send.await_args_list] == ["vivek@tcgdigital.com"]
         meeting.set_email_result.assert_awaited_once_with(
             EmailStatus.FAILED, None
         )

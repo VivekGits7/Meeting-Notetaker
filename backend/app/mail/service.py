@@ -14,8 +14,7 @@ logger = get_logger(__name__)
 def is_allowed_recipient(email: Optional[str]) -> bool:
     if not email or "@" not in email:
         return False
-    allowed = set(settings.ALLOWED_EMAIL_DOMAINS) | set(settings.SIGNUP_EMAIL_DOMAINS)
-    return email.rsplit("@", 1)[1].lower() in allowed
+    return email.rsplit("@", 1)[1].lower() in settings.ALLOWED_EMAIL_DOMAINS
 
 
 async def send_email(

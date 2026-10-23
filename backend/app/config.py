@@ -180,14 +180,14 @@ class Settings(BaseSettings):
     )
     SMTP_TIMEOUT_SECONDS: int = Field(default=30, description="SMTP timeout")
     SMTP_FROM_EMAIL: EmailStr = Field(
-        default="mom@tcg.com", description="Verified sender address"
+        default="mom@tcgdigital.com", description="Verified sender address"
     )
     SMTP_FROM_NAME: str = Field(
         default="TCG Meeting Notes", description="Sender display name"
     )
     ALLOWED_EMAIL_DOMAINS: List[str] = Field(
-        default=["tcg.com", "tcgdigital.com"],
-        description="Domains allowed to receive minutes",
+        default=["tcgdigital.com"],
+        description="Only domains that may receive minutes",
     )
 
     @model_validator(mode="after")

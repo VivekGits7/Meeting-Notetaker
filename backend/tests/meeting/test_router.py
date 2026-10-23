@@ -15,7 +15,7 @@ from app.meeting.schemas import MEETING_EXAMPLE, MeetingData
 VALID_BODY = {
     "meeting_url": "https://meet.google.com/abc-defg-hij",
     "title": "Sprint planning",
-    "recipient_email": "vivek@tcg.com",
+    "recipient_email": "vivek@tcgdigital.com",
 }
 
 
@@ -89,7 +89,7 @@ async def test_create_meeting_returns_201(client, api_headers, monkeypatch):
 
     assert response.status_code == 201
     assert response.json()["data"]["bot_id"] == MEETING_EXAMPLE["bot_id"]
-    assert meeting_router_module.create_meeting.await_args.args[1] == "vivek@tcg.com"
+    assert meeting_router_module.create_meeting.await_args.args[1] == "vivek@tcgdigital.com"
 
 
 async def test_signed_in_creator_receives_own_minutes(client, bearer_headers, monkeypatch):
@@ -123,6 +123,20 @@ async def test_api_key_cannot_create_meeting_without_recipient(client, api_heade
     response = await client.post(
         "/api/meetings",
         json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
+        headers=api_headers,
+    )
+
+    assert response.status_code == 400
+    create.assert_not_awaited()
+
+
+async def test_api_key_cannot_send_minutes_off_domain(client, api_headers, monkeypatch):
+    create = AsyncMock()
+    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
+
+    response = await client.post(
+        "/api/meetings",
+        json={**VALID_BODY, "recipient_email": "vivek@tcg.com"},
         headers=api_headers,
     )
 
