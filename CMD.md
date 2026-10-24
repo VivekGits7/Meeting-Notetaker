@@ -11,6 +11,7 @@ cd /home/appadmin/meeting-notetaker/attendee   # go to the Attendee folder
 docker network inspect meeting-notetaker-network >/dev/null 2>&1 || docker network create meeting-notetaker-network   # create the shared network if missing
 docker compose down --remove-orphans   # stop and remove the old containers, data stays
 docker compose up -d --build           # build the new image and start the containers in the background
+docker compose up -d --force-recreate  # Reload .env
 docker compose ps                      # show that every container is up
 ```
 
@@ -43,6 +44,7 @@ cd /home/appadmin/meeting-notetaker/backend   # go to the backend folder
 docker network inspect meeting-notetaker-network >/dev/null 2>&1 || docker network create meeting-notetaker-network   # create the shared network if missing
 docker compose down --remove-orphans   # stop and remove the old container, also ones under an old name
 docker compose up -d --build           # build the new image and start the container in the background
+docker compose up -d --force-recreate  # Reload .env
 docker compose ps                      # show that the container is up
 ```
 
@@ -71,6 +73,7 @@ cd /home/appadmin/meeting-notetaker/frontend   # go to the frontend folder
 docker network inspect meeting-notetaker-network >/dev/null 2>&1 || docker network create meeting-notetaker-network   # create the shared network if missing
 docker compose down --remove-orphans   # stop and remove the old container, also ones under an old name
 docker compose up -d --build           # build the new image and start the container in the background
+docker compose up -d --force-recreate  # Reload .env
 docker compose ps                      # show that the container is up
 ```
 
