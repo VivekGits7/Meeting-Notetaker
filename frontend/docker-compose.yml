@@ -1,0 +1,22 @@
+name: meeting-note-taker-frontend
+
+services:
+  meeting-note-taker-frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: tcg-mom-frontend:latest
+    container_name: meeting-note-taker-frontend
+    environment:
+      BACKEND_UPSTREAM: http://meeting-notetaker-backend:8010
+    ports:
+      - "${FRONTEND_PORT:-9901}:80"
+    networks:
+      - meeting-notetaker-network
+    restart: unless-stopped
+
+networks:
+  # Shared with the Attendee and backend stacks, created once with docker network create meeting-notetaker-network.
+  meeting-notetaker-network:
+    name: meeting-notetaker-network
+    external: true

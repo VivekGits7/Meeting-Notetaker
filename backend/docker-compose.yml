@@ -1,19 +1,39 @@
+name: meeting-notetaker-backend
+
 services:
-  mom-generator:
+  meeting-notetaker-backend:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: mom-generator
+    image: tcg-mom-backend:latest
+    container_name: meeting-notetaker-backend
     env_file:
       - .env
+    environment:
+      ATTENDEE_BASE_URL: http://attendee-app:8000
+      ATTENDEE_WEBHOOK_URL: http://meeting-notetaker-backend:8010/api/webhooks/attendee
     ports:
-      - "8010:8010"
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
+      - "${BACKEND_PORT:-9902}:8010"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8010/health || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
     networks:
-      - mom-generator-network
+      meeting-notetaker-network:
+        # Old name, bots scheduled before the rename still send their webhooks to it.
+        aliases:
+          - mom-backend
+      db-network:
     restart: unless-stopped
 
 networks:
-  mom-generator-network:
-    driver: bridge
+  # Shared with the Attendee and frontend stacks, created once with docker network create meeting-notetaker-network.
+  meeting-notetaker-network:
+    name: meeting-notetaker-network
+    external: true
+  # The network the backend's Postgres server already runs on, doe-postgres on the VM.
+  db-network:
+    name: ${DB_NETWORK:-doe-net}
+    external: true

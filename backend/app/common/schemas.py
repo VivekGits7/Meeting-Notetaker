@@ -160,7 +160,7 @@ class ValidationErrorResponse(_ErrorResponse):
 
 class HealthData(BaseModel):
     status: str = Field(..., description="Service health", examples=["healthy"])
-    service: str = Field(..., description="Service name", examples=["MOM Generator"])
+    service: str = Field(..., description="Service name", examples=["Meeting Note Taker"])
 
 
 class HealthCheckResponse(BaseResponse):
@@ -171,7 +171,7 @@ class HealthCheckResponse(BaseResponse):
             "example": {
                 "success": True,
                 "message": "Service is healthy",
-                "data": {"status": "healthy", "service": "MOM Generator"},
+                "data": {"status": "healthy", "service": "Meeting Note Taker"},
             }
         }
     )

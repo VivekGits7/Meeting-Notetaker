@@ -3,7 +3,9 @@ import os
 import random
 import threading
 import time
+from urllib.parse import urlparse
 
+import pyotp
 from selenium.common.exceptions import ElementClickInterceptedException, ElementNotInteractableException, InvalidSessionIdException, NoSuchElementException, StaleElementReferenceException, TimeoutException
 from selenium.webdriver.common.by import By
 from selenium.webdriver.support import expected_conditions as EC
@@ -787,4 +789,58 @@ class TeamsUIMethods:
             logger.info("Incorrect password. Raising UiLoginAttemptFailedException")
             raise UiLoginAttemptFailedException("Incorrect password", "login_to_microsoft_account")
 
+        self.finish_microsoft_sign_in()
+
         logger.info("Login completed, redirecting to meeting page")
+
+    # Work accounts stop on "Stay signed in?" after the password, and the session is only usable once it is answered.
+    def finish_microsoft_sign_in(self, wait_seconds=60):
+        login_hosts = {"login.microsoftonline.com", "login.microsoft.com", "login.live.com"}
+        totp_secret = os.getenv("TEAMS_BOT_LOGIN_TOTP_SECRET", "").replace(" ", "")
+        mfa_steps_taken = set()
+        deadline = time.time() + wait_seconds
+        while time.time() < deadline:
+            if (urlparse(self.driver.current_url).hostname or "").lower() not in login_hosts:
+                logger.info(f"Microsoft sign in finished on {self.driver.current_url}")
+                return
+            if totp_secret:
+                self.answer_microsoft_mfa_with_code(totp_secret, mfa_steps_taken)
+            if self.find_element_by_selector(By.XPATH, '//*[contains(text(), "Stay signed in")]'):
+                yes_button = self.find_element_by_selector(By.XPATH, '//input[@id="idSIButton9"] | //button[@data-testid="primaryButton"]')
+                if yes_button:
+                    logger.info("Stay signed in prompt found, clicking Yes")
+                    try:
+                        yes_button.click()
+                    except Exception as e:
+                        logger.warning(f"Could not click Yes on the stay signed in prompt: {e}")
+            time.sleep(1)
+
+        heading = self.find_element_by_selector(By.CSS_SELECTOR, '[role="heading"], h1')
+        screen = (heading.text.strip() if heading else "") or self.driver.title
+        logger.warning(f"Microsoft sign in did not finish, the page still shows '{screen}'. The bot will join as a guest")
+
+    # A phone push cannot be approved by the bot, so it switches to a code from the account's authenticator app secret.
+    def answer_microsoft_mfa_with_code(self, totp_secret, steps_taken):
+        if "code" not in steps_taken:
+            code_input = self.find_element_by_selector(By.CSS_SELECTOR, 'input[name="otc"]')
+            if code_input:
+                logger.info("Verification code prompt found, entering the code")
+                code_input.send_keys(pyotp.TOTP(totp_secret).now())
+                verify_button = self.find_element_by_selector(By.CSS_SELECTOR, '#idSubmit_SAOTCC_Continue, input[type="submit"], button[type="submit"]')
+                if verify_button:
+                    self.click_element(verify_button, "verify_code_button")
+                steps_taken.add("code")
+                return
+        if "choose_code" not in steps_taken:
+            code_option = self.find_element_by_selector(By.XPATH, '//*[@data-value="PhoneAppOTP"] | //*[contains(text(), "Use a verification code")]')
+            if code_option:
+                logger.info("Choosing to sign in with a verification code")
+                self.click_element(code_option, "use_verification_code_option")
+                steps_taken.add("choose_code")
+                return
+        if "other_way" not in steps_taken:
+            other_way_link = self.find_element_by_selector(By.XPATH, '//*[@id="signInAnotherWay"] | //*[contains(text(), "Microsoft Authenticator app right now")]')
+            if other_way_link:
+                logger.info("Phone approval prompt found, switching to a verification code")
+                self.click_element(other_way_link, "sign_in_another_way_link")
+                steps_taken.add("other_way")

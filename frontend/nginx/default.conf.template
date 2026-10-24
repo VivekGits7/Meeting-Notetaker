@@ -5,11 +5,15 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
+    # Docker DNS finds the backend on every request, so a redeployed backend works without restarting nginx.
+    resolver 127.0.0.11 valid=10s ipv6=off;
+    set $backend_upstream ${BACKEND_UPSTREAM};
+
     gzip on;
     gzip_types text/css application/javascript application/json image/svg+xml;
 
     location /api/ws/ {
-        proxy_pass ${BACKEND_UPSTREAM};
+        proxy_pass $backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection "upgrade";
@@ -22,7 +26,7 @@ server {
     }
 
     location /api/ {
-        proxy_pass ${BACKEND_UPSTREAM};
+        proxy_pass $backend_upstream;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
@@ -32,7 +36,7 @@ server {
     }
 
     location = /health {
-        proxy_pass ${BACKEND_UPSTREAM};
+        proxy_pass $backend_upstream;
     }
 
     location /assets/ {

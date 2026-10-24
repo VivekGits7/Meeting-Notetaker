@@ -59,6 +59,18 @@ class ExternalServiceException(AppException):
         super().__init__(status_code=502, detail=detail, error_code=error_code)
 
 
+BOT_ALREADY_ADDED_MESSAGE = "The notetaker is already added to this meeting"
+
+
+class BotAlreadyAddedException(AppException):
+    def __init__(
+        self,
+        detail: str = BOT_ALREADY_ADDED_MESSAGE,
+        error_code: str = "BOT_ALREADY_ADDED",
+    ):
+        super().__init__(status_code=409, detail=detail, error_code=error_code)
+
+
 def validate_uuid(*values: tuple[str, str]) -> None:
     for value, param_name in values:
         try:

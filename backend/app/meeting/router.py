@@ -64,7 +64,9 @@ from app.meeting.utils import RESYNC, is_valid_uuid, live_transcript_hub
 logger = get_logger(__name__)
 
 meeting_router = APIRouter(
-    prefix="/api/meetings", tags=["Meetings"], dependencies=[Depends(require_user_or_api_key)]
+    prefix="/api/meetings",
+    tags=["Meetings"],
+    dependencies=[Depends(require_user_or_api_key)],
 )
 webhook_router = APIRouter(prefix="/api/webhooks", tags=["Webhooks"])
 meeting_ws_router = APIRouter(tags=["WebSocket"])
@@ -168,6 +170,10 @@ async def list_meetings_endpoint(
             "description": "Meeting saved and bot created",
         },
         400: {"model": BadRequestResponse, "description": "Invalid input"},
+        409: {
+            "model": ConflictResponse,
+            "description": "The notetaker is already added to this meeting for that day",
+        },
         502: {
             "model": BadGatewayResponse,
             "description": "Attendee refused or could not be reached",
@@ -176,7 +182,8 @@ async def list_meetings_endpoint(
 )
 @limiter.limit("20/minute")
 async def create_meeting_endpoint(
-    request: Request, data: CreateMeetingRequest,
+    request: Request,
+    data: CreateMeetingRequest,
     actor: Optional[User] = Depends(require_user_or_api_key),
 ) -> CreateMeetingResponse:
     """
@@ -187,11 +194,19 @@ async def create_meeting_endpoint(
     - **recipient_email**: required for API key callers, must be on an allowed domain; signed-in users receive their own minutes
     - **join_at**: optional, ISO 8601 with timezone, the bot joins at this time, empty means join now
     - needs a logged in Bearer token or the **X-API-Key** header
+    - one bot per meeting link per day, a second request for the same link and day returns 409
+    - the bot posts a short hello in the meeting chat after it joins
     - the bot leaves on its own 30 seconds after everyone else leaves
     """
     try:
-        if actor is not None and data.recipient_email and data.recipient_email.lower() != actor.email.lower():
-            raise BadRequestException("Minutes can only be sent to the user who created the meeting")
+        if (
+            actor is not None
+            and data.recipient_email
+            and data.recipient_email.lower() != actor.email.lower()
+        ):
+            raise BadRequestException(
+                "Minutes can only be sent to the user who created the meeting"
+            )
         recipient = actor.email if actor is not None else data.recipient_email
         if not is_allowed_recipient(recipient):
             raise BadRequestException("A recipient on an allowed domain is required")
@@ -396,7 +411,8 @@ async def _close_with(websocket: WebSocket, code: WSCloseCode, message: str) -> 
 async def _receive_token(websocket: WebSocket) -> object:
     try:
         message = await asyncio.wait_for(
-            websocket.receive_json(), timeout=settings.LIVE_TRANSCRIPT_AUTH_TIMEOUT_SECONDS
+            websocket.receive_json(),
+            timeout=settings.LIVE_TRANSCRIPT_AUTH_TIMEOUT_SECONDS,
         )
     except (asyncio.TimeoutError, ValueError, KeyError):
         return None
@@ -404,16 +420,24 @@ async def _receive_token(websocket: WebSocket) -> object:
 
 
 async def _snapshot_message(meeting_id: str) -> dict:
-    return WSSnapshotMessage(data=await get_live_snapshot(meeting_id)).model_dump(mode="json")
+    return WSSnapshotMessage(data=await get_live_snapshot(meeting_id)).model_dump(
+        mode="json"
+    )
 
 
-async def _stream_events(websocket: WebSocket, meeting_id: str, token: str, queue: asyncio.Queue) -> None:
+async def _stream_events(
+    websocket: WebSocket, meeting_id: str, token: str, queue: asyncio.Queue
+) -> None:
     while True:
         try:
-            event = await asyncio.wait_for(queue.get(), timeout=settings.LIVE_TRANSCRIPT_PING_SECONDS)
+            event = await asyncio.wait_for(
+                queue.get(), timeout=settings.LIVE_TRANSCRIPT_PING_SECONDS
+            )
         except asyncio.TimeoutError:
             if await authenticate_ws(token) is None:
-                await _close_with(websocket, WSCloseCode.AUTH_FAILED, SESSION_ENDED_MESSAGE)
+                await _close_with(
+                    websocket, WSCloseCode.AUTH_FAILED, SESSION_ENDED_MESSAGE
+                )
                 return
             event = WSPingMessage().model_dump()
         if event is RESYNC:
@@ -444,11 +468,15 @@ async def live_transcript_socket(websocket: WebSocket, meeting_id: str) -> None:
     try:
         token = await _receive_token(websocket)
         if await authenticate_ws(token) is None:
-            await _close_with(websocket, WSCloseCode.AUTH_FAILED, "Please log in to continue")
+            await _close_with(
+                websocket, WSCloseCode.AUTH_FAILED, "Please log in to continue"
+            )
             return
         if not is_valid_uuid(meeting_id):
             await _close_with(
-                websocket, WSCloseCode.INVALID_PARAMS, "Invalid meeting_id format. Expected a valid UUID."
+                websocket,
+                WSCloseCode.INVALID_PARAMS,
+                "Invalid meeting_id format. Expected a valid UUID.",
             )
             return
         meeting_id = str(uuid.UUID(meeting_id))
@@ -457,7 +485,9 @@ async def live_transcript_socket(websocket: WebSocket, meeting_id: str) -> None:
         if not await send_json(websocket, await _snapshot_message(meeting_id)):
             return
 
-        stream = asyncio.create_task(_stream_events(websocket, meeting_id, token, queue))
+        stream = asyncio.create_task(
+            _stream_events(websocket, meeting_id, token, queue)
+        )
         watcher = asyncio.create_task(_wait_for_disconnect(websocket))
         await asyncio.wait({stream, watcher}, return_when=asyncio.FIRST_COMPLETED)
         for task in (stream, watcher):
@@ -471,7 +501,11 @@ async def live_transcript_socket(websocket: WebSocket, meeting_id: str) -> None:
         await _close_with(websocket, WSCloseCode.NOT_FOUND, "Meeting not found")
     except Exception as e:
         logger.error(f"Live transcript socket error for meeting {meeting_id}: {e}")
-        await _close_with(websocket, WSCloseCode.SERVER_ERROR, "Something went wrong. Please reconnect.")
+        await _close_with(
+            websocket,
+            WSCloseCode.SERVER_ERROR,
+            "Something went wrong. Please reconnect.",
+        )
     finally:
         if queue is not None:
             live_transcript_hub.unsubscribe(meeting_id, queue)

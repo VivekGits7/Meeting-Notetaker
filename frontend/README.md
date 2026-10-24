@@ -1,4 +1,4 @@
-# Meeting Console
+# Meeting Note Taker
 
 A frontend for the backend meeting API. Create Meet or Teams bot sessions, browse saved meetings, follow transcripts, and read the finished minutes.
 
@@ -20,7 +20,7 @@ Keep `API_BASE_URL=/api` so requests go through the proxy. `bun run preview` use
 
 ## Pages
 
-- `/login` signs in with a work email and password. There is no sign up page, accounts are created through the backend API, see [CMD.md](../CMD.md#create-a-login).
+- `/login` signs in with a work email and password. There is no sign up page, accounts are created with `backend/scripts/set_user.py`, see the [README](../README.md#frontend).
 - `/account` shows the signed in user and changes the password, which signs out every other device.
 - `/` creates a meeting and opens its live page. Below the form, a list of your latest meetings opens any one in the workspace with its transcript.
 - `/meetings` lists every saved meeting with search, status and platform filters, sorting, and pagination. The list refreshes every 15 seconds while visible.

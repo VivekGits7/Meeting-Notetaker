@@ -1,21 +1,22 @@
 import base64
-from datetime import datetime
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import httpx
 
 from app.attendee.enums import AttendeeTrigger, TranscriptionProvider
 from app.attendee.schemas import AttendeeBot, AttendeeUtterance
 from app.config import settings
-from app.error import ExternalServiceException
+from app.error import BotAlreadyAddedException, ExternalServiceException
 from app.logger import get_logger
 
 logger = get_logger(__name__)
 
 _client: Optional[httpx.AsyncClient] = None
+_DUPLICATE_BOT_ERROR = "Deduplication key already in use"
 
 
 def get_attendee_client() -> httpx.AsyncClient:
@@ -47,6 +48,9 @@ async def _request(
     except httpx.HTTPError as e:
         logger.error(f"Attendee {method} {path} failed: {type(e).__name__}")
         raise ExternalServiceException("Meeting bot service is unreachable") from e
+    if response.status_code == 400 and _DUPLICATE_BOT_ERROR in response.text:
+        logger.info(f"Attendee {method} {path} found a bot already added to this meeting")
+        raise BotAlreadyAddedException()
     if response.status_code >= 400:
         logger.error(
             f"Attendee {method} {path} returned {response.status_code}: {response.text[:500]}"
@@ -79,6 +83,13 @@ def _bot_image() -> dict:
     }
 
 
+# One bot per meeting link per day, so console and calendar requests for the same meeting share a key.
+def _deduplication_key(meeting_url: str, join_at: Optional[datetime]) -> str:
+    url = urlparse(meeting_url)
+    join_day = (join_at or datetime.now(timezone.utc)).astimezone(timezone.utc).date()
+    return f"{(url.hostname or '').lower()}{unquote(url.path).rstrip('/')}|{join_day.isoformat()}"
+
+
 def build_bot_payload(
     meeting_id: str, meeting_url: str, join_at: Optional[datetime]
 ) -> dict:
@@ -87,6 +98,7 @@ def build_bot_payload(
         "bot_name": settings.ATTENDEE_BOT_NAME,
         "bot_image": _bot_image(),
         "metadata": {"meeting_id": meeting_id},
+        "deduplication_key": _deduplication_key(meeting_url, join_at),
         "transcription_settings": _transcription_settings(),
         "automatic_leave_settings": {
             "only_participant_in_meeting_timeout_seconds": settings.BOT_ONLY_PARTICIPANT_TIMEOUT_SECONDS,
@@ -109,6 +121,8 @@ def build_bot_payload(
     }
     if join_at:
         payload["join_at"] = join_at.isoformat()
+    if settings.ATTENDEE_BOT_CHAT_MESSAGE:
+        payload["bot_chat_message"] = {"message": settings.ATTENDEE_BOT_CHAT_MESSAGE}
     meeting_host = (urlparse(meeting_url).hostname or "").lower()
     if (
         meeting_host == "teams.live.com"

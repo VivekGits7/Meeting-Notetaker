@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import pytest
@@ -6,7 +6,7 @@ import pytest
 from app.attendee import build_bot_payload, create_bot, get_transcript, has_participants
 from app.attendee import service as attendee_service
 from app.config import settings
-from app.error import ExternalServiceException
+from app.error import BotAlreadyAddedException, ExternalServiceException
 
 
 @pytest.fixture
@@ -88,6 +88,37 @@ def test_payload_requests_openai_transcription(monkeypatch):
     }
 
 
+def test_same_meeting_on_same_day_shares_one_deduplication_key():
+    join_at = datetime(2026, 10, 23, 10, 0, tzinfo=timezone.utc)
+    link = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_Ab%40thread.v2/0"
+    calendar_link = "https://Teams.Microsoft.com/l/meetup-join/19%3Ameeting_Ab%40thread.v2/0/?context=b"
+
+    console = build_bot_payload("meeting-1", f"{link}?context=a", join_at)
+    calendar = build_bot_payload("meeting-2", calendar_link, join_at)
+    next_week = build_bot_payload("meeting-3", link, join_at + timedelta(days=7))
+
+    assert console["deduplication_key"] == "teams.microsoft.com/l/meetup-join/19:meeting_Ab@thread.v2/0|2026-10-23"
+    assert calendar["deduplication_key"] == console["deduplication_key"]
+    assert next_week["deduplication_key"].endswith("|2026-10-30")
+
+
+def test_join_now_bot_uses_today_for_its_deduplication_key():
+    payload = build_bot_payload("meeting-1", "https://meet.google.com/abc-defg-hij", None)
+
+    today = datetime.now(timezone.utc).date().isoformat()
+    assert payload["deduplication_key"] == f"meet.google.com/abc-defg-hij|{today}"
+
+
+def test_payload_posts_chat_message_only_when_configured(monkeypatch):
+    monkeypatch.setattr(settings, "ATTENDEE_BOT_CHAT_MESSAGE", "Hi everyone")
+    with_message = build_bot_payload("meeting-1", "https://meet.google.com/abc-defg-hij", None)
+    monkeypatch.setattr(settings, "ATTENDEE_BOT_CHAT_MESSAGE", "")
+    without_message = build_bot_payload("meeting-1", "https://meet.google.com/abc-defg-hij", None)
+
+    assert with_message["bot_chat_message"] == {"message": "Hi everyone"}
+    assert "bot_chat_message" not in without_message
+
+
 async def test_create_bot_sends_token_and_parses_bot(mock_attendee):
     seen = {}
 
@@ -117,6 +148,20 @@ async def test_attendee_error_becomes_502(mock_attendee):
 
     with pytest.raises(ExternalServiceException):
         await create_bot({"meeting_url": "bad"})
+
+
+async def test_reused_deduplication_key_becomes_409(mock_attendee):
+    mock_attendee(
+        lambda request: httpx.Response(
+            400,
+            json={"error": "Deduplication key already in use. A bot in a non-terminal state with this deduplication key already exists."},
+        )
+    )
+
+    with pytest.raises(BotAlreadyAddedException) as error:
+        await create_bot({"meeting_url": "https://meet.google.com/abc-defg-hij"})
+
+    assert error.value.status_code == 409
 
 
 async def test_get_transcript_reads_speaker_and_text(mock_attendee):

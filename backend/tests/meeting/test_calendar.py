@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 
+from app.error import BOT_ALREADY_ADDED_MESSAGE, BotAlreadyAddedException
 from app.meeting import calendar
 from app.meeting.enums import MeetingStatus
 from app.microsoft import service as microsoft_service
@@ -162,6 +163,50 @@ async def test_invite_to_running_meeting_sends_bot_now(monkeypatch):
 
     assert "join_at" not in create.await_args.args[0]
     meeting.mark_status.assert_awaited_once_with(MeetingStatus.JOINING)
+
+
+async def test_invite_for_meeting_that_already_has_a_bot_is_not_retried(monkeypatch):
+    current = event()
+    meeting = SimpleNamespace(
+        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
+    )
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(calendar.Meeting, "create_from_calendar", AsyncMock(return_value=meeting))
+    monkeypatch.setattr(calendar, "create_bot", AsyncMock(side_effect=BotAlreadyAddedException()))
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcgdigital.com"))
+
+    await calendar._schedule_event(current)
+
+    meeting.mark_status.assert_awaited_once_with(MeetingStatus.FAILED, BOT_ALREADY_ADDED_MESSAGE)
+    meeting.set_bot.assert_not_awaited()
+
+    failed = SimpleNamespace(
+        status=MeetingStatus.FAILED.value, bot_id=None, error_message=BOT_ALREADY_ADDED_MESSAGE,
+        meeting_url=current.meeting_url, calendar_end_at=current.end_at,
+    )
+    claim = AsyncMock()
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=failed))
+    monkeypatch.setattr(calendar.Meeting, "claim_failed_calendar_event", claim)
+
+    await calendar._schedule_event(current)
+
+    claim.assert_not_awaited()
+
+
+async def test_moved_invite_retries_after_a_duplicate_bot(monkeypatch):
+    moved = event(start_offset_minutes=24 * 60)
+    failed = SimpleNamespace(
+        status=MeetingStatus.FAILED.value, bot_id=None, error_message=BOT_ALREADY_ADDED_MESSAGE,
+        meeting_url=moved.meeting_url, calendar_end_at=moved.end_at - timedelta(days=1),
+    )
+    claim = AsyncMock(return_value=None)
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=failed))
+    monkeypatch.setattr(calendar.Meeting, "claim_failed_calendar_event", claim)
+
+    await calendar._schedule_event(moved)
+
+    claim.assert_awaited_once()
 
 
 async def test_existing_event_does_not_reschedule_at_start(monkeypatch):

@@ -118,7 +118,7 @@ export default function MeetingsPage() {
           </div>
         </section>
       </main>
-      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>ATTENDEE / STUDIO</span><p>Meetings, made useful.</p><Link to="/">New meeting <ArrowUpRight size={16} /></Link></div></footer>
+      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>MEETING / NOTE TAKER</span><p>Meetings, made useful.</p><Link to="/">New meeting <ArrowUpRight size={16} /></Link></div></footer>
     </div>
   );
 }

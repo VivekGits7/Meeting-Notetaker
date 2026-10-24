@@ -8,7 +8,11 @@ from app.attendee import (
     update_scheduled_bot,
 )
 from app.config import settings
-from app.error import ExternalServiceException
+from app.error import (
+    BOT_ALREADY_ADDED_MESSAGE,
+    BotAlreadyAddedException,
+    ExternalServiceException,
+)
 from app.logger import get_logger
 from app.mail import is_allowed_recipient
 from app.meeting.enums import MeetingStatus
@@ -51,7 +55,16 @@ async def _schedule_event(event: CalendarEvent) -> None:
         )
         if meeting is None:
             return
-    elif meeting.status == MeetingStatus.FAILED.value and not meeting.bot_id:
+    # A bot already added for this link and day blocks retries until the invite itself changes.
+    elif (
+        meeting.status == MeetingStatus.FAILED.value
+        and not meeting.bot_id
+        and (
+            meeting.error_message != BOT_ALREADY_ADDED_MESSAGE
+            or (meeting.meeting_url, meeting.calendar_end_at)
+            != (event.meeting_url, event.end_at)
+        )
+    ):
         meeting = await Meeting.claim_failed_calendar_event(
             event.event_id, event.title, event.meeting_url, join_at, event.end_at
         )
@@ -82,6 +95,10 @@ async def _schedule_event(event: CalendarEvent) -> None:
             bot = await create_bot(
                 build_bot_payload(str(meeting.meeting_id), event.meeting_url, join_at)
             )
+        except BotAlreadyAddedException as exc:
+            await meeting.mark_status(MeetingStatus.FAILED, exc.detail)
+            logger.info("Teams calendar event %s already has a bot", event.event_id)
+            return
         except ExternalServiceException:
             await meeting.mark_status(
                 MeetingStatus.FAILED, "Could not schedule the calendar bot"

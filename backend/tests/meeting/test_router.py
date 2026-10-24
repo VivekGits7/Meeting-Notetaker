@@ -9,6 +9,7 @@ from app.attendee import sign_attendee_payload
 from app.auth.model import RevokedToken, User
 from app.auth.utils import create_access_token
 from app.config import settings
+from app.error import BOT_ALREADY_ADDED_MESSAGE, BotAlreadyAddedException
 from app.meeting import router as meeting_router_module
 from app.meeting.schemas import MEETING_EXAMPLE, MeetingData
 
@@ -104,6 +105,21 @@ async def test_signed_in_creator_receives_own_minutes(client, bearer_headers, mo
 
     assert response.status_code == 201
     assert create.await_args.args[1] == "tcg@tcgdigital.com"
+
+
+async def test_second_bot_for_same_meeting_returns_409(client, bearer_headers, monkeypatch):
+    monkeypatch.setattr(
+        meeting_router_module, "create_meeting", AsyncMock(side_effect=BotAlreadyAddedException())
+    )
+
+    response = await client.post(
+        "/api/meetings",
+        json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
+        headers=bearer_headers,
+    )
+
+    assert response.status_code == 409
+    assert response.json()["error"]["message"] == BOT_ALREADY_ADDED_MESSAGE
 
 
 async def test_signed_in_creator_cannot_redirect_minutes(client, bearer_headers, monkeypatch):

@@ -1,25 +1,30 @@
+name: meeting-notetaker-attendee
+
 x-attendee: &attendee
-  build: ./attendee
+  build:
+    context: .
+    dockerfile: Dockerfile
   image: tcg-attendee:latest
   env_file:
-    - ./attendee/.env
+    - .env
   environment:
     DJANGO_SETTINGS_MODULE: attendee.settings.production
     POSTGRES_HOST: attendee-postgres
     POSTGRES_DB: ${ATTENDEE_DB_NAME:-attendee}
     POSTGRES_USER: ${ATTENDEE_DB_USER:-attendee}
-    POSTGRES_PASSWORD: ${ATTENDEE_DB_PASSWORD:?Set ATTENDEE_DB_PASSWORD in .env}
+    POSTGRES_PASSWORD: ${ATTENDEE_DB_PASSWORD:?Set ATTENDEE_DB_PASSWORD in attendee/.env}
     POSTGRES_SSL_REQUIRE: "false"
     REDIS_URL: redis://attendee-redis:6379/5
     DJANGO_SSL_REQUIRE: "false"
     DISABLE_EMAIL: "true"
     REQUIRE_HTTPS_WEBHOOKS: "false"
-    SITE_DOMAIN: ${PUBLIC_HOST:?Set PUBLIC_HOST in .env}:${ATTENDEE_PORT:-9903}
+    SITE_DOMAIN: ${PUBLIC_HOST:?Set PUBLIC_HOST in attendee/.env}:${ATTENDEE_PORT:-9903}
     ALLOWED_HOSTS: ${PUBLIC_HOST},${ATTENDEE_DOMAIN:-localhost},attendee-app,localhost,127.0.0.1
     CSRF_TRUSTED_ORIGINS: https://${ATTENDEE_DOMAIN:-localhost}
     ENABLE_CHROME_SANDBOX: "false"
   networks:
-    - mom-network
+    - default
+    - meeting-notetaker-network
   restart: unless-stopped
 
 services:
@@ -29,7 +34,7 @@ services:
     environment:
       POSTGRES_DB: ${ATTENDEE_DB_NAME:-attendee}
       POSTGRES_USER: ${ATTENDEE_DB_USER:-attendee}
-      POSTGRES_PASSWORD: ${ATTENDEE_DB_PASSWORD:?Set ATTENDEE_DB_PASSWORD in .env}
+      POSTGRES_PASSWORD: ${ATTENDEE_DB_PASSWORD:?Set ATTENDEE_DB_PASSWORD in attendee/.env}
       PGDATA: /data/postgres
     volumes:
       - attendee-postgres-data:/data/postgres
@@ -38,8 +43,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    networks:
-      - mom-network
     restart: unless-stopped
 
   attendee-redis:
@@ -52,8 +55,6 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
-    networks:
-      - mom-network
     restart: unless-stopped
 
   attendee-app:
@@ -95,52 +96,10 @@ services:
       attendee-app:
         condition: service_healthy
 
-  mom-backend:
-    build: ./backend
-    image: tcg-mom-backend:latest
-    container_name: mom-backend
-    env_file:
-      - ./backend/.env
-    environment:
-      ATTENDEE_BASE_URL: http://attendee-app:8000
-      ATTENDEE_WEBHOOK_URL: http://mom-backend:8010/api/webhooks/attendee
-    ports:
-      - "${BACKEND_PORT:-9902}:8010"
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://localhost:8010/health || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 5
-      start_period: 30s
-    depends_on:
-      attendee-app:
-        condition: service_started
-    networks:
-      - mom-network
-      - db-network
-    restart: unless-stopped
-
-  mom-frontend:
-    build: ./frontend
-    image: tcg-mom-frontend:latest
-    container_name: mom-frontend
-    environment:
-      BACKEND_UPSTREAM: http://mom-backend:8010
-    ports:
-      - "${FRONTEND_PORT:-9901}:80"
-    depends_on:
-      mom-backend:
-        condition: service_started
-    networks:
-      - mom-network
-    restart: unless-stopped
-
 networks:
-  mom-network:
-    driver: bridge
-  # The network the backend's Postgres server already runs on, doe-postgres on the VM.
-  db-network:
-    name: ${DB_NETWORK:?Set DB_NETWORK in .env}
+  # Shared with the backend and frontend stacks, created once with docker network create meeting-notetaker-network.
+  meeting-notetaker-network:
+    name: meeting-notetaker-network
     external: true
 
 volumes:

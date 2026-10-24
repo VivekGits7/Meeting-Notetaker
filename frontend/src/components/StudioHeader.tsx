@@ -73,7 +73,7 @@ export function StudioHeader() {
 
   return (
     <header className="site-header">
-      <Link className="brand" to="/" aria-label="Meeting Console home"><span className="brand-mark"><span /><span /><span /></span><span>ATTENDEE<span className="brand-light"> / STUDIO</span></span></Link>
+      <Link className="brand" to="/" aria-label="Meeting Note Taker home"><span className="brand-mark"><span /><span /><span /></span><span>MEETING<span className="brand-light"> / NOTE TAKER</span></span></Link>
       {user && <nav className="header-nav" aria-label="Main navigation"><NavLink to="/" end>01 / Create</NavLink><NavLink to="/meetings">02 / Meetings</NavLink><NavLink to="/calendar">03 / Calendar</NavLink></nav>}
       <div className="header-actions">
         <div className={`connection ${backendOnline === true ? 'online' : backendOnline === false ? 'offline' : ''}`}><span className="connection-dot" />{backendOnline === null ? 'Checking backend' : backendOnline ? 'Backend online' : 'Backend offline'}</div>

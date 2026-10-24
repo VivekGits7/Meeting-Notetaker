@@ -7,7 +7,12 @@ import pytest
 from fastapi import BackgroundTasks
 
 from app.attendee import AttendeeBot, AttendeeTrigger, AttendeeUtterance, AttendeeWebhookEnvelope
-from app.error import ConflictException, ExternalServiceException
+from app.error import (
+    BOT_ALREADY_ADDED_MESSAGE,
+    BotAlreadyAddedException,
+    ConflictException,
+    ExternalServiceException,
+)
 from app.meeting import service as meeting_service
 from app.meeting.enums import EmailStatus, MeetingStatus, NoTranscriptReason
 from app.meeting.model import Meeting, MeetingUtterance
@@ -66,6 +71,19 @@ UTTERANCE_DATA = {
     "duration_ms": 2000,
     "transcription": {"transcript": "Let's cook."},
 }
+
+
+async def test_duplicate_bot_marks_meeting_failed_with_reason(monkeypatch):
+    meeting = make_meeting(bot_id=None)
+    monkeypatch.setattr(meeting_service.Meeting, "create", AsyncMock(return_value=meeting))
+    monkeypatch.setattr(meeting_service, "create_bot", AsyncMock(side_effect=BotAlreadyAddedException()))
+    data = SimpleNamespace(title=meeting.title, meeting_url=meeting.meeting_url, join_at=None)
+
+    with pytest.raises(BotAlreadyAddedException):
+        await meeting_service.create_meeting(data, "vivek@tcgdigital.com")
+
+    meeting.mark_status.assert_awaited_once_with(MeetingStatus.FAILED, BOT_ALREADY_ADDED_MESSAGE)
+    meeting.set_bot.assert_not_awaited()
 
 
 async def test_old_bot_webhook_is_ignored_after_calendar_reschedule(monkeypatch):

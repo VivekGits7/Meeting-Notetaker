@@ -172,7 +172,7 @@ def render_minutes_email(
         <table role="presentation" cellpadding="0" cellspacing="0" width="100%">{question_rows}</table>
       </td></tr>
       <tr><td style="padding:21px 34px;background:#080808;color:#9da6aa;font-size:12px;line-height:1.5">
-        <strong style="color:#ffffff;letter-spacing:1px">ATTENDEE / STUDIO</strong><br>Meetings, made useful.
+        <strong style="color:#ffffff;letter-spacing:1px">MEETING / NOTE TAKER</strong><br>Meetings, made useful.
       </td></tr>
     </table>
   </td></tr></table>

@@ -303,7 +303,7 @@ function App() {
                     : <p className="muted-copy session-state">{sessionQuery.trim() ? 'No meetings match that search.' : 'No meetings yet. Create one to see it here.'}</p>}
                   <Link className="session-all-link" to="/meetings">View all meetings <ArrowUpRight size={16} /></Link>
                 </section>
-                <div className="side-note"><div className="note-symbol">✳</div><p>One meeting. Every important moment, in one place.</p><span>ATTENDEE / STUDIO</span></div>
+                <div className="side-note"><div className="note-symbol">✳</div><p>One meeting. Every important moment, in one place.</p><span>MEETING / NOTE TAKER</span></div>
               </aside>
 
               <div className="detail-column" id="session-detail">
@@ -316,7 +316,7 @@ function App() {
           </div>
         </section>
       </main>
-      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>ATTENDEE / STUDIO</span><p>Meetings, made useful.</p><a href="#top">Back to top <ArrowUpRight size={16} /></a></div></footer>
+      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>MEETING / NOTE TAKER</span><p>Meetings, made useful.</p><a href="#top">Back to top <ArrowUpRight size={16} /></a></div></footer>
     </div>
   );
 }

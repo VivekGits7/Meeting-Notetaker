@@ -96,7 +96,7 @@ export default function AccountPage() {
           </div>
         </section>
       </main>
-      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>ATTENDEE / STUDIO</span><p>Meetings, made useful.</p><a href="#top">Back to top <ArrowUpRight size={16} /></a></div></footer>
+      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>MEETING / NOTE TAKER</span><p>Meetings, made useful.</p><a href="#top">Back to top <ArrowUpRight size={16} /></a></div></footer>
     </div>
   );
 }

@@ -7,7 +7,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     # SERVER
-    APP_NAME: str = Field(default="MOM Generator", description="App name")
+    APP_NAME: str = Field(default="Meeting Note Taker", description="App name")
     HOST: str = Field(default="0.0.0.0", description="Server host")
     PORT: int = Field(default=8010, description="Server port")
     ENVIRONMENT: str = Field(default="development", description="Environment")
@@ -56,6 +56,10 @@ class Settings(BaseSettings):
     )
     ATTENDEE_BOT_IMAGE_PATH: str = Field(
         default="assets/bot-avatar.png", description="Image shown by the meeting bot"
+    )
+    ATTENDEE_BOT_CHAT_MESSAGE: str = Field(
+        default="Hi everyone, TCG Notetaker is here to take notes for this meeting.",
+        description="Chat message the bot posts after joining, empty sends none",
     )
     ATTENDEE_TEAMS_LOGIN_GROUP: str = Field(
         default="", description="Teams bot login group"

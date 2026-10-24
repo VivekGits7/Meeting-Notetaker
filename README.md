@@ -1,4 +1,4 @@
-# Attendee MOM Agent
+# Meeting Note Taker
 
 This project sends an Attendee bot into Google Meet or Microsoft Teams meetings, stores the transcript, and produces concise meeting minutes with outcomes and an email delivery result.
 
@@ -18,7 +18,7 @@ bun install
 bun run dev
 ```
 
-Open <http://127.0.0.1:3000> and sign in. The frontend reads the backend URL from `frontend/.env`, see `frontend/.env.example`. Accounts are created through the backend API, see [CMD.md](CMD.md#create-a-login).
+Open <http://127.0.0.1:3000> and sign in. The frontend reads the backend URL from `frontend/.env`, see `frontend/.env.example`. Create an account from `backend/` with `guvrun -m scripts.set_user tcg@tcgdigital.com --name "TCG User"`, or on the VM with `docker exec -it meeting-notetaker-backend /app/.venv/bin/python -m scripts.set_user tcg@tcgdigital.com --name "TCG User"`.
 
 - `/` creates a meeting and lists your latest meetings, click one to see its transcript.
 - `/meetings` lists saved meetings with search, filters, sorting, and pagination.
@@ -36,6 +36,6 @@ For a live transcript, open a WebSocket to `/api/ws/meetings/{meeting_id}/transc
 | `ping` | every 25 seconds | nothing, the login is checked again at this point |
 | `failed` | just before the server closes | show `message` |
 
-Close codes are 4001 login missing or ended, 4002 bad meeting ID, 4003 server error, 4004 meeting not found. Live events stay inside one backend process, so run the backend with a single worker. See [frontend/README.md](frontend/README.md) for frontend configuration and [CMD.md](CMD.md) for local Attendee service commands.
+Close codes are 4001 login missing or ended, 4002 bad meeting ID, 4003 server error, 4004 meeting not found. Live events stay inside one backend process, so run the backend with a single worker. See [frontend/README.md](frontend/README.md) for frontend configuration and [CMD.md](CMD.md) to redeploy each service and migrate the database on the VM.
 
 The `attendee/` source is based on the open source Attendee project and retains its upstream license in that folder.

@@ -22,6 +22,7 @@ from app.attendee import (
 from app.common import SortOrder
 from app.config import settings
 from app.error import (
+    BotAlreadyAddedException,
     ConflictException,
     ExternalServiceException,
     NotFoundException,
@@ -120,7 +121,7 @@ async def create_meeting(
     payload = build_bot_payload(str(meeting.meeting_id), data.meeting_url, data.join_at)
     try:
         bot = await create_bot(payload)
-    except ExternalServiceException as e:
+    except (BotAlreadyAddedException, ExternalServiceException) as e:
         await meeting.mark_status(MeetingStatus.FAILED, get_user_friendly_message(e))
         raise
     await meeting.set_bot(bot.id, bot.state)
@@ -303,7 +304,6 @@ async def _apply_state_change(
         background_tasks.add_task(finalize_meeting, str(meeting.meeting_id))
 
 
-# Attendee drops empty and failed lines from its transcript, so ask the bot why nothing came back.
 async def _no_transcript_reason(meeting: Meeting) -> NoTranscriptReason:
     if not meeting.bot_id:
         return NoTranscriptReason.UNKNOWN
