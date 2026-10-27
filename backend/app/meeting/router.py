@@ -55,11 +55,13 @@ from app.meeting.service import (
     get_live_snapshot,
     get_meeting_detail,
     handle_attendee_webhook,
+    join_from_teams_call,
     list_meetings,
     regenerate_minutes,
     request_bot_leave,
 )
 from app.meeting.utils import RESYNC, is_valid_uuid, live_transcript_hub
+from app.microsoft import parse_teams_call_invites, verify_teams_call_token
 
 logger = get_logger(__name__)
 
@@ -389,6 +391,51 @@ async def attendee_webhook_endpoint(
         raise
     except Exception as e:
         logger.error(f"Attendee webhook error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@webhook_router.post(
+    "/teams-calls",
+    response_model=BaseResponse,
+    summary="Receive Teams call invites",
+    responses={
+        **COMMON_ERROR_RESPONSES,
+        200: {"model": BaseResponse, "description": "Notification accepted"},
+        400: {"model": BadRequestResponse, "description": "Body is not a valid Teams notification"},
+        404: {"model": NotFoundResponse, "description": "Teams call invites are turned off"},
+    },
+)
+@limiter.limit(settings.WEBHOOK_RATE_LIMIT)
+async def teams_call_webhook_endpoint(
+    request: Request, background_tasks: BackgroundTasks
+) -> BaseResponse:
+    """
+    Send the notetaker when someone invites the calling bot from the Teams Participants panel.
+
+    - called by Microsoft for the calling bot, not by the frontend
+    - header **Authorization** is required, a Microsoft signed bearer token for this app
+    - each meeting invite is declined at once and the notetaker joins that meeting by link
+    - the person who clicked Request to join gets the minutes when they are on an allowed domain
+    - returns 404 while TEAMS_CALL_BOT_ENABLED is off
+    """
+    try:
+        if not settings.TEAMS_CALL_BOT_ENABLED:
+            raise NotFoundException("Teams call invites are turned off")
+        if not await verify_teams_call_token(request.headers.get("Authorization")):
+            raise UnauthorizedException("Invalid Teams call token")
+        try:
+            body = await request.json()
+        except ValueError:
+            raise BadRequestException("Notification body must be valid JSON")
+        if not isinstance(body, dict):
+            raise BadRequestException("Notification body must be a JSON object")
+        for invite in parse_teams_call_invites(body):
+            background_tasks.add_task(join_from_teams_call, invite)
+        return BaseResponse(success=True, message="Notification received")
+    except (HTTPException, AppException):
+        raise
+    except Exception as e:
+        logger.error(f"Teams call webhook error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

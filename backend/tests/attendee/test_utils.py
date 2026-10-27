@@ -9,7 +9,7 @@ PAYLOAD = {
     "bot_metadata": {"meeting_id": "3fa85f64-5717-4562-b3fc-2c963f66afa6"},
     "trigger": "transcript.update",
     "data": {
-        "speaker_name": "Vivek",
+        "speaker_name": "Speaker One",
         "transcription": {"transcript": "Namaste, ship it ✅"},
     },
 }

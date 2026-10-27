@@ -19,6 +19,7 @@ from app.attendee import (
     has_participants,
     leave_bot,
 )
+from app.auth import find_user_name
 from app.common import SortOrder
 from app.config import settings
 from app.error import (
@@ -29,7 +30,7 @@ from app.error import (
     get_user_friendly_message,
 )
 from app.logger import get_logger
-from app.mail import is_allowed_recipient
+from app.mail import EmailProvider, is_allowed_recipient, send_email
 from app.meeting.enums import (
     EmailStatus,
     MeetingPlatform,
@@ -49,6 +50,7 @@ from app.meeting.schemas import (
     WSUtteranceMessage,
 )
 from app.meeting.utils import (
+    build_participants,
     build_transcript_file,
     build_transcript_text,
     detect_platform,
@@ -56,7 +58,14 @@ from app.meeting.utils import (
     live_transcript_hub,
     render_minutes_email,
 )
-from app.microsoft import find_invitation_sender, send_email_from_mailbox
+from app.microsoft import (
+    TeamsCallInvite,
+    find_invitation_sender,
+    find_user_email,
+    list_event_attendees,
+    reject_teams_call,
+    send_email_from_mailbox,
+)
 from app.mom import MeetingMinutes, generate_minutes
 
 logger = get_logger(__name__)
@@ -127,6 +136,39 @@ async def create_meeting(
         raise
     await meeting.set_bot(bot.id, bot.state)
     return MeetingData(**meeting.to_public_dict())
+
+
+async def join_from_teams_call(invite: TeamsCallInvite) -> None:
+    try:
+        await reject_teams_call(invite.call_id)
+    except ExternalServiceException as exc:
+        logger.warning(f"Could not decline Teams call {invite.call_id}: {exc}")
+    recipient = None
+    if invite.inviter_id:
+        try:
+            email = await find_user_email(invite.inviter_id)
+            recipient = email if is_allowed_recipient(email) else None
+        except ExternalServiceException as exc:
+            logger.warning(f"Could not identify who invited the notetaker on Teams call {invite.call_id}: {exc}")
+    meeting = await Meeting.create(
+        settings.TEAMS_CALL_MEETING_TITLE,
+        invite.meeting_url,
+        detect_platform(invite.meeting_url),
+        recipient,
+        None,
+    )
+    try:
+        bot = await create_bot(build_bot_payload(str(meeting.meeting_id), invite.meeting_url, None))
+    except BotAlreadyAddedException as exc:
+        await meeting.mark_status(MeetingStatus.FAILED, exc.detail)
+        logger.info(f"Notetaker is already in the meeting for Teams call {invite.call_id}")
+        return
+    except ExternalServiceException as exc:
+        await meeting.mark_status(MeetingStatus.FAILED, get_user_friendly_message(exc))
+        logger.error(f"Could not send the notetaker for Teams call {invite.call_id}: {exc}")
+        return
+    await meeting.set_bot(bot.id, bot.state)
+    logger.info(f"Notetaker sent to meeting {meeting.meeting_id} from Teams call {invite.call_id}")
 
 
 async def get_meeting_detail(meeting_id: str) -> MeetingDetailData:
@@ -365,6 +407,25 @@ async def _publish_status(meeting_id: uuid.UUID) -> None:
         )
 
 
+async def _meeting_contacts(
+    meeting: Meeting, recipient: Optional[str]
+) -> List[tuple[Optional[str], str]]:
+    contacts: List[tuple[Optional[str], str]] = []
+    if meeting.calendar_event_id:
+        try:
+            attendees = await list_event_attendees(meeting.calendar_event_id)
+            contacts.extend((attendee.name, attendee.email) for attendee in attendees)
+        except ExternalServiceException as exc:
+            logger.warning(f"Could not read the invite attendees for meeting {meeting.meeting_id}: {exc}")
+    if recipient:
+        try:
+            contacts.append((await find_user_name(recipient), recipient))
+        except Exception as exc:
+            logger.warning(f"Could not read the console name for meeting {meeting.meeting_id}: {type(exc).__name__}")
+            contacts.append((None, recipient))
+    return contacts
+
+
 async def _deliver_minutes(
     meeting: Meeting, minutes: MeetingMinutes, utterances: List[MeetingUtterance]
 ) -> None:
@@ -386,10 +447,18 @@ async def _deliver_minutes(
         to_email, sent_status = recipient, EmailStatus.SENT
     else:
         to_email, sent_status = str(settings.TEAMS_CALENDAR_MAILBOX), EmailStatus.SENT_TO_FALLBACK
-    subject, html_body = render_minutes_email(meeting.title, meeting.ended_at, minutes)
+    participants = build_participants(
+        await _meeting_contacts(meeting, recipient), (line.speaker_name for line in utterances)
+    )
+    subject, html_body = render_minutes_email(meeting.title, minutes, participants)
     file_name, transcript = build_transcript_file(meeting.title, meeting.ended_at, utterances)
+    send = (
+        send_email_from_mailbox
+        if settings.EMAIL_PROVIDER == EmailProvider.MICROSOFT.value
+        else send_email
+    )
     try:
-        await send_email_from_mailbox(to_email, subject, html_body, {file_name: transcript})
+        await send(to_email, subject, html_body, {file_name: transcript})
         await meeting.set_email_result(sent_status, to_email)
     except ExternalServiceException:
         await meeting.set_email_result(EmailStatus.FAILED, None)

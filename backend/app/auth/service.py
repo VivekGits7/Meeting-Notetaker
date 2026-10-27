@@ -14,6 +14,11 @@ from app.error import BadRequestException, ConflictException, UnauthorizedExcept
 EMAIL_TAKEN_MESSAGE = "An account with this email already exists. Please log in."
 
 
+async def find_user_name(email: str) -> str | None:
+    user = await User.find_by_email(email)
+    return user.full_name if user else None
+
+
 def is_allowed_signup_email(email: str) -> bool:
     return email.rsplit("@", 1)[-1].lower() in settings.SIGNUP_EMAIL_DOMAINS
 

@@ -13,7 +13,7 @@ def test_older_saved_minutes_can_still_be_read():
         "summary": "The release moved.",
         "decisions": [{"decision": "Move the release", "made_by": "Group"}],
         "action_items": [
-            {"task": "Update the plan", "owner": "Vivek", "due_date": "Friday"}
+            {"task": "Update the plan", "owner": "Speaker One", "due_date": "Friday"}
         ],
         "open_questions": ["Who will approve it?"],
     }
@@ -22,7 +22,7 @@ def test_older_saved_minutes_can_still_be_read():
 
     assert minutes.outcomes == [
         Outcome(item="Move the release", owner=None, due_date=None),
-        Outcome(item="Update the plan", owner="Vivek", due_date="Friday"),
+        Outcome(item="Update the plan", owner="Speaker One", due_date="Friday"),
     ]
     assert minutes.open_questions == ["Who will approve it?"]
 
@@ -37,10 +37,10 @@ async def test_generation_uses_reference_prompt_and_three_field_schema(monkeypat
         lambda: SimpleNamespace(responses=SimpleNamespace(parse=parse)),
     )
 
-    result = await mom_service.generate_minutes("Vivek: Ship the release on Friday.")
+    result = await mom_service.generate_minutes("Speaker One: Ship the release on Friday.")
 
     assert result is minutes
-    assert parse.await_args.kwargs["input"] == "Vivek: Ship the release on Friday."
+    assert parse.await_args.kwargs["input"] == "Speaker One: Ship the release on Friday."
     assert parse.await_args.kwargs["instructions"] == get_system_prompt("mom")
     assert parse.await_args.kwargs["text_format"] is MeetingMinutes
     assert set(MeetingMinutes.model_fields) == {"summary", "outcomes", "open_questions"}

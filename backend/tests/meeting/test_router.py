@@ -16,7 +16,7 @@ from app.meeting.schemas import MEETING_EXAMPLE, MeetingData
 VALID_BODY = {
     "meeting_url": "https://meet.google.com/abc-defg-hij",
     "title": "Sprint planning",
-    "recipient_email": "vivek@tcgdigital.com",
+    "recipient_email": "user.one@tcgdigital.com",
 }
 
 
@@ -90,7 +90,7 @@ async def test_create_meeting_returns_201(client, api_headers, monkeypatch):
 
     assert response.status_code == 201
     assert response.json()["data"]["bot_id"] == MEETING_EXAMPLE["bot_id"]
-    assert meeting_router_module.create_meeting.await_args.args[1] == "vivek@tcgdigital.com"
+    assert meeting_router_module.create_meeting.await_args.args[1] == "user.one@tcgdigital.com"
 
 
 async def test_signed_in_creator_receives_own_minutes(client, bearer_headers, monkeypatch):
@@ -152,7 +152,7 @@ async def test_api_key_cannot_send_minutes_off_domain(client, api_headers, monke
 
     response = await client.post(
         "/api/meetings",
-        json={**VALID_BODY, "recipient_email": "vivek@tcg.com"},
+        json={**VALID_BODY, "recipient_email": "user.one@tcg.com"},
         headers=api_headers,
     )
 
@@ -242,3 +242,36 @@ async def test_webhook_accepts_signed_delivery(client, monkeypatch):
     envelope = handler.await_args.args[0]
     assert str(envelope.idempotency_key) == body["idempotency_key"]
     assert envelope.data["new_state"] == "joined_recording"
+
+
+async def test_teams_call_webhook_is_off_until_enabled(client, monkeypatch):
+    monkeypatch.setattr(settings, "TEAMS_CALL_BOT_ENABLED", False)
+
+    response = await client.post("/api/webhooks/teams-calls", json={"value": []})
+
+    assert response.status_code == 404
+
+
+async def test_teams_call_webhook_refuses_unsigned_calls(client, monkeypatch):
+    monkeypatch.setattr(settings, "TEAMS_CALL_BOT_ENABLED", True)
+    monkeypatch.setattr(meeting_router_module, "verify_teams_call_token", AsyncMock(return_value=False))
+
+    response = await client.post("/api/webhooks/teams-calls", json={"value": []})
+
+    assert response.status_code == 401
+
+
+async def test_teams_call_webhook_sends_the_bot_for_each_invite(client, monkeypatch):
+    monkeypatch.setattr(settings, "TEAMS_CALL_BOT_ENABLED", True)
+    monkeypatch.setattr(meeting_router_module, "verify_teams_call_token", AsyncMock(return_value=True))
+    invite = object()
+    monkeypatch.setattr(meeting_router_module, "parse_teams_call_invites", lambda body: [invite])
+    join = AsyncMock()
+    monkeypatch.setattr(meeting_router_module, "join_from_teams_call", join)
+
+    response = await client.post(
+        "/api/webhooks/teams-calls", json={"value": []}, headers={"Authorization": "Bearer signed"}
+    )
+
+    assert response.status_code == 200
+    join.assert_awaited_once_with(invite)

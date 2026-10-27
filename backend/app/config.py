@@ -146,7 +146,7 @@ class Settings(BaseSettings):
         default=False, description="Watch the notetaker mailbox calendar"
     )
     TEAMS_CALENDAR_MAILBOX: EmailStr = Field(
-        default="MOM@tcgdigital.com", description="Notetaker mailbox, invited to meetings and sends the minutes"
+        default="MOM@tcgdigital.com", description="Notetaker mailbox invited to meetings, gets the backup minutes"
     )
     TEAMS_CALENDAR_POLL_SECONDS: int = Field(
         default=60, ge=15, description="Calendar check interval in seconds"
@@ -155,10 +155,28 @@ class Settings(BaseSettings):
         default=28, ge=1, le=28, description="Days of future meetings to check"
     )
     TEAMS_CALENDAR_SKIP_RECURRING: bool = Field(
-        default=True, description="Skip invites that belong to a recurring series"
+        default=False, description="Skip invites that belong to a recurring series"
     )
     TEAMS_INVITE_LOOKBACK_DAYS: int = Field(
         default=90, ge=1, description="Days to search for the invitation sender"
+    )
+
+    # TEAMS CALL INVITES
+    TEAMS_CALL_BOT_ENABLED: bool = Field(
+        default=False, description="Send the notetaker when someone invites the calling bot in Teams"
+    )
+    TEAMS_CALL_BOT_KEYS_URL: str = Field(
+        default="https://api.aps.skype.com/v1/keys", description="Microsoft keys that sign calling bot webhooks"
+    )
+    TEAMS_CALL_BOT_ISSUERS: List[str] = Field(
+        default=["https://api.botframework.com", "https://graph.microsoft.com"],
+        description="Issuers allowed on calling bot webhook tokens",
+    )
+    TEAMS_CALL_BOT_KEYS_TTL_SECONDS: int = Field(
+        default=86400, ge=300, description="How long the signing keys stay cached"
+    )
+    TEAMS_CALL_MEETING_TITLE: str = Field(
+        default="Teams meeting", description="Title for meetings joined from a Teams invite"
     )
 
     # OPENAI
@@ -174,6 +192,26 @@ class Settings(BaseSettings):
     )
 
     # EMAIL
+    EMAIL_PROVIDER: Literal["ses", "microsoft"] = Field(
+        default="ses", description="Sends the minutes through Amazon SES or the Microsoft mailbox"
+    )
+    SMTP_HOST: str = Field(
+        default="email-smtp.ap-south-1.amazonaws.com", description="SES SMTP host"
+    )
+    SMTP_PORT: int = Field(default=587, description="SES SMTP port")
+    SMTP_USERNAME: str = Field(default="", description="SES SMTP username")
+    SMTP_PASSWORD: str = Field(default="", description="SES SMTP password")
+    SMTP_START_TLS: bool = Field(default=True, description="Use STARTTLS on port 587")
+    SMTP_USE_SSL: bool = Field(
+        default=False, description="Use implicit TLS on port 465"
+    )
+    SMTP_TIMEOUT_SECONDS: int = Field(default=30, description="SMTP timeout")
+    SMTP_FROM_EMAIL: EmailStr = Field(
+        default="MOM@tcgdigital.com", description="Sender address verified in SES"
+    )
+    SMTP_FROM_NAME: str = Field(
+        default="TCG Meeting Notes", description="Sender display name"
+    )
     ALLOWED_EMAIL_DOMAINS: List[str] = Field(
         default=["tcgdigital.com"],
         description="Only domains that may receive minutes",
@@ -182,9 +220,9 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_email_domains(self) -> "Settings":
         allowed = {d.lower().lstrip("@") for d in self.ALLOWED_EMAIL_DOMAINS}
-        mailbox_domain = str(self.TEAMS_CALENDAR_MAILBOX).rsplit("@", 1)[-1].lower()
-        if mailbox_domain not in allowed:
-            raise ValueError(f"TEAMS_CALENDAR_MAILBOX must be on one of {sorted(allowed)}")
+        for name in ("TEAMS_CALENDAR_MAILBOX", "SMTP_FROM_EMAIL"):
+            if str(getattr(self, name)).rsplit("@", 1)[-1].lower() not in allowed:
+                raise ValueError(f"{name} must be on one of {sorted(allowed)}")
         self.ALLOWED_EMAIL_DOMAINS = sorted(allowed)
         self.SIGNUP_EMAIL_DOMAINS = sorted(
             {d.lower().lstrip("@") for d in self.SIGNUP_EMAIL_DOMAINS}

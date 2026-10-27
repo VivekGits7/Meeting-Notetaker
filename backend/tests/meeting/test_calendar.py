@@ -1,3 +1,4 @@
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -19,7 +20,7 @@ def event(start_offset_minutes=10):
         meeting_url="https://teams.microsoft.com/l/meetup-join/abc?context=xyz",
         start_at=start,
         end_at=start + timedelta(minutes=30),
-        organizer_email="vivek@tcgdigital.com",
+        organizer_email="user.one@tcgdigital.com",
     )
 
 
@@ -41,22 +42,7 @@ def test_graph_event_uses_teams_url_from_body():
     assert parsed.organizer_email == meeting.organizer_email
 
 
-async def test_invitation_sender_is_matched_to_calendar_event(monkeypatch):
-    requests = []
-
-    def respond(request):
-        requests.append(request)
-        if request.url.path.endswith("/token"):
-            return httpx.Response(200, json={"access_token": "test-token"})
-        if request.url.path.endswith("/inbox/messages"):
-            return httpx.Response(200, json={"value": [{
-                "id": "message-1", "@odata.type": "#microsoft.graph.eventMessageRequest"
-            }]})
-        return httpx.Response(200, json={
-            "event": {"id": "graph-event-1"},
-            "sender": {"emailAddress": {"address": "inviter@tcgdigital.com"}},
-        })
-
+def mock_graph(monkeypatch, respond):
     real_client = httpx.AsyncClient
     monkeypatch.setattr(
         microsoft_service.httpx, "AsyncClient",
@@ -66,10 +52,79 @@ async def test_invitation_sender_is_matched_to_calendar_event(monkeypatch):
     monkeypatch.setattr(microsoft_service.settings, "MICROSOFT_CLIENT_ID", "test-client")
     monkeypatch.setattr(microsoft_service.settings, "MICROSOFT_CLIENT_SECRET", "test-secret")
 
+
+def invite(event_id, sender):
+    return {
+        "id": f"message-{sender}",
+        "@odata.type": "#microsoft.graph.eventMessageRequest",
+        "event": {"id": event_id},
+        "sender": {"emailAddress": {"address": sender}},
+    }
+
+
+async def test_invitation_sender_is_matched_to_calendar_event(monkeypatch):
+    requests = []
+
+    def respond(request):
+        requests.append(request)
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "test-token"})
+        if request.url.path.endswith("/inbox/messages"):
+            return httpx.Response(200, json={"value": [
+                {"id": "note", "@odata.type": "#microsoft.graph.message"},
+                invite("other-event", "someone@tcgdigital.com"),
+                invite("graph-event-1", "inviter@tcgdigital.com"),
+            ]})
+        return httpx.Response(200, json={"seriesMasterId": None})
+
+    mock_graph(monkeypatch, respond)
+
     sender = await microsoft_service.find_invitation_sender("graph-event-1")
 
     assert sender == "inviter@tcgdigital.com"
-    assert requests[2].url.params["$expand"] == "microsoft.graph.eventMessage/event"
+    assert len(requests) == 3
+    assert requests[2].url.params["$expand"] == "microsoft.graph.eventMessage/event($select=id)"
+
+
+async def test_each_day_of_a_series_finds_the_series_inviter(monkeypatch):
+    def respond(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "test-token"})
+        if request.url.path.endswith("/inbox/messages"):
+            return httpx.Response(200, json={"value": [invite("series-master", "inviter@tcgdigital.com")]})
+        return httpx.Response(200, json={"seriesMasterId": "series-master"})
+
+    mock_graph(monkeypatch, respond)
+
+    assert await microsoft_service.find_invitation_sender("tuesday-occurrence") == "inviter@tcgdigital.com"
+
+
+async def test_deleted_event_still_matches_its_own_invite(monkeypatch):
+    def respond(request):
+        if request.url.path.endswith("/token"):
+            return httpx.Response(200, json={"access_token": "test-token"})
+        if request.url.path.endswith("/inbox/messages"):
+            return httpx.Response(200, json={"value": [invite("graph-event-1", "inviter@tcgdigital.com")]})
+        return httpx.Response(404, json={"error": {"code": "ErrorItemNotFound"}})
+
+    mock_graph(monkeypatch, respond)
+
+    assert await microsoft_service.find_invitation_sender("graph-event-1") == "inviter@tcgdigital.com"
+
+
+def test_graph_occurrence_is_marked_recurring():
+    meeting = event()
+    raw = {
+        "id": "tuesday-occurrence",
+        "seriesMasterId": "series-master",
+        "type": "occurrence",
+        "subject": meeting.title,
+        "start": {"dateTime": meeting.start_at.isoformat(), "timeZone": "UTC"},
+        "end": {"dateTime": meeting.end_at.isoformat(), "timeZone": "UTC"},
+        "onlineMeeting": {"joinUrl": meeting.meeting_url},
+    }
+
+    assert parse_calendar_event(raw).is_recurring is True
 
 
 async def test_graph_calendar_reads_every_page(monkeypatch):
@@ -130,6 +185,39 @@ async def test_new_calendar_event_creates_one_scheduled_bot(monkeypatch):
     assert insert.await_args.args[3] == "sender@tcgdigital.com"
     assert create.await_args.args[0]["join_at"]
     meeting.set_bot.assert_awaited_once_with("bot-1", "scheduled")
+
+
+async def test_each_day_of_a_repeating_meeting_gets_its_own_bot(monkeypatch):
+    monkeypatch.setattr(calendar.settings, "TEAMS_CALENDAR_SKIP_RECURRING", False)
+    meeting = SimpleNamespace(
+        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
+    )
+    insert = AsyncMock(return_value=meeting)
+    create = AsyncMock(return_value=SimpleNamespace(id="bot-1", state="scheduled"))
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(calendar.Meeting, "create_from_calendar", insert)
+    monkeypatch.setattr(calendar, "create_bot", create)
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcgdigital.com"))
+    monday, tuesday = event(10), event(24 * 60 + 10)
+
+    for day in (replace(monday, event_id="monday", is_recurring=True), replace(tuesday, event_id="tuesday", is_recurring=True)):
+        await calendar._schedule_event(day)
+
+    assert [call.args[0] for call in insert.await_args_list] == ["monday", "tuesday"]
+    assert all(call.args[3] == "sender@tcgdigital.com" for call in insert.await_args_list)
+    keys = [call.args[0]["deduplication_key"] for call in create.await_args_list]
+    assert len(set(keys)) == 2
+
+
+async def test_repeating_meeting_is_skipped_when_turned_off(monkeypatch):
+    monkeypatch.setattr(calendar.settings, "TEAMS_CALENDAR_SKIP_RECURRING", True)
+    find = AsyncMock()
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", find)
+
+    await calendar._schedule_event(replace(event(), is_recurring=True))
+
+    find.assert_not_awaited()
 
 
 async def test_off_domain_inviter_is_not_saved_as_recipient(monkeypatch):

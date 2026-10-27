@@ -167,7 +167,7 @@ async def test_reused_deduplication_key_becomes_409(mock_attendee):
 async def test_get_transcript_reads_speaker_and_text(mock_attendee):
     utterances = [
         {
-            "speaker_name": "Vivek Vishwakarma",
+            "speaker_name": "User One",
             "speaker_uuid": "16778240",
             "speaker_user_uuid": None,
             "speaker_is_host": True,
@@ -180,11 +180,11 @@ async def test_get_transcript_reads_speaker_and_text(mock_attendee):
 
     result = await get_transcript("bot_123")
 
-    assert result[0].speaker_name == "Vivek Vishwakarma"
+    assert result[0].speaker_name == "User One"
     assert result[0].text == "Let's cook."
 
 
-@pytest.mark.parametrize(("results", "expected"), [([{"name": "Vivek"}], True), ([], False)])
+@pytest.mark.parametrize(("results", "expected"), [([{"name": "Speaker One"}], True), ([], False)])
 async def test_has_participants_reads_first_page(mock_attendee, results, expected):
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/v1/bots/bot_1/participants"
