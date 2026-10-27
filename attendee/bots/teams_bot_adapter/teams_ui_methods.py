@@ -795,9 +795,11 @@ class TeamsUIMethods:
 
     # Work accounts stop on "Stay signed in?" after the password, and the session is only usable once it is answered.
     def finish_microsoft_sign_in(self, wait_seconds=60):
-        login_hosts = {"login.microsoftonline.com", "login.microsoft.com", "login.live.com"}
+        login_hosts = {"login.microsoftonline.com", "login.microsoft.com", "login.live.com", "mysignins.microsoft.com"}
         totp_secret = os.getenv("TEAMS_BOT_LOGIN_TOTP_SECRET", "").replace(" ", "")
+        approve_wait_seconds = int(os.getenv("TEAMS_BOT_LOGIN_APPROVE_WAIT_SECONDS", "90"))
         mfa_steps_taken = set()
+        shown_number = ""
         deadline = time.time() + wait_seconds
         while time.time() < deadline:
             if (urlparse(self.driver.current_url).hostname or "").lower() not in login_hosts:
@@ -805,6 +807,17 @@ class TeamsUIMethods:
                 return
             if totp_secret:
                 self.answer_microsoft_mfa_with_code(totp_secret, mfa_steps_taken)
+            # A person can approve the phone push while testing, so the number to enter is logged and they get more time.
+            number_element = self.find_element_by_selector(By.ID, "idRichContext_DisplaySign")
+            try:
+                approval_number = number_element.text.strip() if number_element else ""
+            except Exception:
+                approval_number = ""
+            if approval_number and approval_number != shown_number:
+                shown_number = approval_number
+                deadline = max(deadline, time.time() + approve_wait_seconds)
+                logger.info(f"Approve sign in request: enter {approval_number} in the Authenticator app of the bot account, waiting up to {approve_wait_seconds} seconds")
+            self.skip_microsoft_security_setup(mfa_steps_taken)
             if self.find_element_by_selector(By.XPATH, '//*[contains(text(), "Stay signed in")]'):
                 yes_button = self.find_element_by_selector(By.XPATH, '//input[@id="idSIButton9"] | //button[@data-testid="primaryButton"]')
                 if yes_button:
@@ -817,7 +830,34 @@ class TeamsUIMethods:
 
         heading = self.find_element_by_selector(By.CSS_SELECTOR, '[role="heading"], h1')
         screen = (heading.text.strip() if heading else "") or self.driver.title
-        logger.warning(f"Microsoft sign in did not finish, the page still shows '{screen}'. The bot will join as a guest")
+        logger.warning(f"Microsoft sign in did not finish, the page still shows '{screen}' with the choices {self.choices_on_page()}. The bot will join as a guest")
+
+    # After MFA some accounts are asked to add more security info, which the bot can skip only while Microsoft still offers a skip.
+    def skip_microsoft_security_setup(self, steps_taken):
+        if "skip_security_setup" in steps_taken:
+            return
+        skip_link = self.find_element_by_selector(
+            By.XPATH,
+            '//*[@id="btnAskLater"] | //*[self::a or self::button][contains(., "Skip for now") or contains(., "Ask later") or contains(., "Skip setup") or contains(., "Not now")] | //input[contains(@value, "Skip for now") or contains(@value, "Ask later") or contains(@value, "Not now")]',
+        )
+        if skip_link:
+            logger.info("Account security setup prompt found, skipping it for now")
+            try:
+                skip_link.click()
+                steps_taken.add("skip_security_setup")
+            except Exception as e:
+                logger.warning(f"Could not skip the account security setup prompt: {e}")
+
+    def choices_on_page(self):
+        choices = []
+        try:
+            for element in self.driver.find_elements(By.CSS_SELECTOR, 'a, button, input[type="submit"], input[type="button"]'):
+                label = (element.text or element.get_attribute("value") or "").strip()
+                if label and label not in choices:
+                    choices.append(label)
+        except Exception:
+            pass
+        return choices[:10]
 
     # A phone push cannot be approved by the bot, so it switches to a code from the account's authenticator app secret.
     def answer_microsoft_mfa_with_code(self, totp_secret, steps_taken):
