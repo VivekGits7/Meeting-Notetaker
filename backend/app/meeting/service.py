@@ -29,7 +29,7 @@ from app.error import (
     get_user_friendly_message,
 )
 from app.logger import get_logger
-from app.mail import is_allowed_recipient, send_email
+from app.mail import is_allowed_recipient
 from app.meeting.enums import (
     EmailStatus,
     MeetingPlatform,
@@ -49,13 +49,14 @@ from app.meeting.schemas import (
     WSUtteranceMessage,
 )
 from app.meeting.utils import (
+    build_transcript_file,
     build_transcript_text,
     detect_platform,
     is_valid_uuid,
     live_transcript_hub,
     render_minutes_email,
 )
-from app.microsoft import find_invitation_sender
+from app.microsoft import find_invitation_sender, send_email_from_mailbox
 from app.mom import MeetingMinutes, generate_minutes
 
 logger = get_logger(__name__)
@@ -218,7 +219,7 @@ async def finalize_meeting(meeting_id: str) -> None:
         logger.info(f"Minutes ready for meeting {meeting_id}")
 
         try:
-            await _deliver_minutes(meeting, minutes)
+            await _deliver_minutes(meeting, minutes, utterances)
         except Exception as email_error:
             logger.error(f"Minutes email step failed for {meeting_id}: {email_error}")
             await meeting.set_email_result(EmailStatus.FAILED, None)
@@ -364,7 +365,9 @@ async def _publish_status(meeting_id: uuid.UUID) -> None:
         )
 
 
-async def _deliver_minutes(meeting: Meeting, minutes: MeetingMinutes) -> None:
+async def _deliver_minutes(
+    meeting: Meeting, minutes: MeetingMinutes, utterances: List[MeetingUtterance]
+) -> None:
     recipient = meeting.recipient_email
     if not recipient and meeting.calendar_event_id:
         try:
@@ -378,14 +381,15 @@ async def _deliver_minutes(meeting: Meeting, minutes: MeetingMinutes) -> None:
                 meeting.meeting_id,
                 exc,
             )
-    if not is_allowed_recipient(recipient):
-        await meeting.set_email_result(EmailStatus.SKIPPED, None)
-        return
-    subject, text_body, html_body = render_minutes_email(
-        meeting.title, meeting.ended_at, minutes
-    )
+    # Minutes never leave TCG, so a missing or outside recipient gets a backup copy in the notetaker mailbox instead.
+    if is_allowed_recipient(recipient):
+        to_email, sent_status = recipient, EmailStatus.SENT
+    else:
+        to_email, sent_status = str(settings.TEAMS_CALENDAR_MAILBOX), EmailStatus.SENT_TO_FALLBACK
+    subject, html_body = render_minutes_email(meeting.title, meeting.ended_at, minutes)
+    file_name, transcript = build_transcript_file(meeting.title, meeting.ended_at, utterances)
     try:
-        await send_email(recipient, subject, text_body, html_body)
-        await meeting.set_email_result(EmailStatus.SENT, recipient)
+        await send_email_from_mailbox(to_email, subject, html_body, {file_name: transcript})
+        await meeting.set_email_result(sent_status, to_email)
     except ExternalServiceException:
         await meeting.set_email_result(EmailStatus.FAILED, None)

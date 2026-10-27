@@ -1,9 +1,11 @@
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
 
 from app.meeting.enums import MeetingPlatform
 from app.meeting.utils import (
+    build_transcript_file,
     build_transcript_text,
     detect_platform,
     format_timestamp,
@@ -73,15 +75,16 @@ def test_email_escapes_html_and_lists_outcomes():
         open_questions=[],
     )
 
-    subject, text_body, html_body = render_minutes_email(
-        "Sprint <planning>", None, minutes
-    )
+    subject, html_body = render_minutes_email("Sprint <planning>", None, minutes)
 
     assert subject.startswith("MOM: Sprint <planning>")
     assert "<script>" not in html_body
     assert "&lt;script&gt;" in html_body
-    assert "Write tests — Vivek (Due: Friday)" in text_body
-    assert "Ship Friday" in text_body
+    assert "Write tests" in html_body
+    assert "Ship Friday" in html_body
+    assert "MEETING <span" in html_body and "/ NOTE TAKER" in html_body
+    assert "STUDIO" not in html_body
+    assert "The full transcript is attached." in html_body
     assert "Outcomes<span" in html_body
     assert "Open questions<span" in html_body
     assert "background:#080808" in html_body
@@ -89,3 +92,17 @@ def test_email_escapes_html_and_lists_outcomes():
     assert "Sprint &lt;planning&gt;" in html_body
     assert "Owner: Vivek" in html_body
     assert "Due: Friday" in html_body
+
+
+
+def test_transcript_file_has_a_safe_name_and_every_line():
+    utterances = [
+        SimpleNamespace(speaker_name="Vivek", timestamp_ms=1000, text="Hi."),
+        SimpleNamespace(speaker_name="Aniruddha", timestamp_ms=32000, text="Hey."),
+    ]
+    ended_at = datetime(2026, 10, 27, 10, 0, tzinfo=timezone.utc)
+
+    file_name, content = build_transcript_file("Q4: plan / review?", ended_at, utterances)
+
+    assert file_name == "Q4 plan review transcript 27 Oct 2026.txt"
+    assert content == "Q4: plan / review?\n27 Oct 2026\n\n[00:00:00] Vivek: Hi.\n[00:00:31] Aniruddha: Hey.\n"

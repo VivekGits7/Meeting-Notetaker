@@ -146,7 +146,7 @@ class Settings(BaseSettings):
         default=False, description="Watch the notetaker mailbox calendar"
     )
     TEAMS_CALENDAR_MAILBOX: EmailStr = Field(
-        default="MOM@tcgdigital.com", description="Mailbox invited to Teams meetings"
+        default="MOM@tcgdigital.com", description="Notetaker mailbox, invited to meetings and sends the minutes"
     )
     TEAMS_CALENDAR_POLL_SECONDS: int = Field(
         default=60, ge=15, description="Calendar check interval in seconds"
@@ -174,21 +174,6 @@ class Settings(BaseSettings):
     )
 
     # EMAIL
-    SMTP_HOST: str = Field(default="smtp.office365.com", description="SMTP host")
-    SMTP_PORT: int = Field(default=587, description="SMTP port")
-    SMTP_USERNAME: str = Field(default="", description="SMTP username")
-    SMTP_PASSWORD: str = Field(default="", description="SMTP password")
-    SMTP_START_TLS: bool = Field(default=True, description="Use STARTTLS on port 587")
-    SMTP_USE_SSL: bool = Field(
-        default=False, description="Use implicit TLS on port 465"
-    )
-    SMTP_TIMEOUT_SECONDS: int = Field(default=30, description="SMTP timeout")
-    SMTP_FROM_EMAIL: EmailStr = Field(
-        default="mom@tcgdigital.com", description="Verified sender address"
-    )
-    SMTP_FROM_NAME: str = Field(
-        default="TCG Meeting Notes", description="Sender display name"
-    )
     ALLOWED_EMAIL_DOMAINS: List[str] = Field(
         default=["tcgdigital.com"],
         description="Only domains that may receive minutes",
@@ -197,9 +182,9 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_email_domains(self) -> "Settings":
         allowed = {d.lower().lstrip("@") for d in self.ALLOWED_EMAIL_DOMAINS}
-        sender_domain = self.SMTP_FROM_EMAIL.rsplit("@", 1)[-1].lower()
-        if sender_domain not in allowed:
-            raise ValueError(f"SMTP_FROM_EMAIL must be on one of {sorted(allowed)}")
+        mailbox_domain = str(self.TEAMS_CALENDAR_MAILBOX).rsplit("@", 1)[-1].lower()
+        if mailbox_domain not in allowed:
+            raise ValueError(f"TEAMS_CALENDAR_MAILBOX must be on one of {sorted(allowed)}")
         self.ALLOWED_EMAIL_DOMAINS = sorted(allowed)
         self.SIGNUP_EMAIL_DOMAINS = sorted(
             {d.lower().lstrip("@") for d in self.SIGNUP_EMAIL_DOMAINS}

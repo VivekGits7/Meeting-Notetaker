@@ -1,5 +1,6 @@
 import asyncio
 import html
+import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -95,21 +96,24 @@ def build_transcript_text(utterances: Iterable) -> str:
     return "\n".join(lines)
 
 
+def build_transcript_file(
+    title: str, ended_at: Optional[datetime], utterances: Iterable
+) -> Tuple[str, str]:
+    meeting_date = (ended_at or datetime.now(timezone.utc)).strftime("%d %b %Y")
+    file_title = " ".join(re.sub(r'[\\/:*?"<>|]+', " ", title).split())[:80] or "Meeting"
+    content = f"{title}\n{meeting_date}\n\n{build_transcript_text(utterances)}\n"
+    return f"{file_title} transcript {meeting_date}.txt", content
+
+
 def _email_text(value: str) -> str:
     return html.escape(value).replace("\n", "<br>")
 
 
 def render_minutes_email(
     title: str, ended_at: Optional[datetime], minutes: MeetingMinutes
-) -> Tuple[str, str, str]:
+) -> Tuple[str, str]:
     meeting_date = (ended_at or datetime.now(timezone.utc)).strftime("%d %b %Y")
     subject = f"MOM: {title} ({meeting_date})"
-    outcomes = [
-        f"{outcome.item}"
-        f"{' — ' + outcome.owner if outcome.owner else ''}"
-        f"{' (Due: ' + outcome.due_date + ')' if outcome.due_date else ''}"
-        for outcome in minutes.outcomes
-    ]
 
     outcome_rows = (
         "".join(
@@ -150,12 +154,12 @@ def render_minutes_email(
     <table role="presentation" cellpadding="0" cellspacing="0" width="640" style="width:100%;max-width:640px;background:#ffffff;border:1px solid #dce3e2">
       <tr><td style="padding:26px 34px;background:#080808;color:#ffffff">
         <span style="display:inline-block;width:10px;height:10px;margin-right:10px;background:#2d81ff;vertical-align:middle"></span>
-        <span style="font-size:13px;font-weight:700;letter-spacing:2px;vertical-align:middle">ATTENDEE <span style="color:#8b9ba5;font-weight:400">/ STUDIO</span></span>
+        <span style="font-size:13px;font-weight:700;letter-spacing:2px;vertical-align:middle">MEETING <span style="color:#8b9ba5;font-weight:400">/ NOTE TAKER</span></span>
       </td></tr>
       <tr><td style="padding:36px 34px 18px">
         <p style="margin:0 0 12px;color:#2d81ff;font-size:11px;font-weight:700;letter-spacing:2px">MEETING NOTES / {meeting_date.upper()}</p>
         <h1 style="margin:0;color:#17262e;font-size:30px;line-height:1.15;font-weight:600;letter-spacing:-1px">{_email_text(title)}</h1>
-        <p style="margin:13px 0 0;color:#728187;font-size:14px;line-height:1.5">The conversation, decisions, and next steps in one place.</p>
+        <p style="margin:13px 0 0;color:#728187;font-size:14px;line-height:1.5">The conversation, decisions, and next steps in one place. The full transcript is attached.</p>
       </td></tr>
       <tr><td style="padding:18px 34px 0">
         <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#edf4ff;border-left:3px solid #2d81ff"><tr><td style="padding:21px 23px">
@@ -178,17 +182,4 @@ def render_minutes_email(
   </td></tr></table>
 </body></html>"""
 
-    text_lines = [
-        title,
-        f"Date: {meeting_date}",
-        "",
-        "SUMMARY",
-        minutes.summary,
-        "",
-        "OUTCOMES",
-        *[f"- {outcome}" for outcome in outcomes],
-        "",
-        "OPEN QUESTIONS",
-        *[f"- {q}" for q in minutes.open_questions],
-    ]
-    return subject, "\n".join(text_lines), html_body
+    return subject, html_body

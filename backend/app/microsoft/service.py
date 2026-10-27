@@ -1,3 +1,4 @@
+import base64
 import html
 import re
 from dataclasses import dataclass
@@ -8,6 +9,9 @@ import httpx
 
 from app.config import settings
 from app.error import ExternalServiceException
+from app.logger import get_logger
+
+logger = get_logger(__name__)
 
 GRAPH_URL = "https://graph.microsoft.com/v1.0"
 TEAMS_LINK = re.compile(
@@ -35,29 +39,75 @@ class CalendarEvent:
     is_recurring: bool = False
 
 
+async def _graph_token(client: httpx.AsyncClient) -> str:
+    auth = await client.post(
+        f"https://login.microsoftonline.com/{settings.MICROSOFT_TENANT_ID}/oauth2/v2.0/token",
+        data={
+            "client_id": settings.MICROSOFT_CLIENT_ID,
+            "client_secret": settings.MICROSOFT_CLIENT_SECRET,
+            "grant_type": "client_credentials",
+            "scope": "https://graph.microsoft.com/.default",
+        },
+    )
+    if auth.status_code != 200:
+        raise ExternalServiceException(
+            f"Microsoft sign-in failed with HTTP {auth.status_code}"
+        )
+    return auth.json()["access_token"]
+
+
+async def send_email_from_mailbox(
+    to_email: str,
+    subject: str,
+    html_body: str,
+    text_attachments: dict[str, str] | None = None,
+) -> None:
+    mailbox = quote(str(settings.TEAMS_CALENDAR_MAILBOX), safe="")
+    message = {
+        "subject": subject,
+        "body": {"contentType": "HTML", "content": html_body},
+        "toRecipients": [{"emailAddress": {"address": to_email}}],
+        "attachments": [
+            {
+                "@odata.type": "#microsoft.graph.fileAttachment",
+                "name": name,
+                "contentType": "text/plain",
+                "contentBytes": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            }
+            for name, content in (text_attachments or {}).items()
+        ],
+    }
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            token = await _graph_token(client)
+            response = await client.post(
+                f"{GRAPH_URL}/users/{mailbox}/sendMail",
+                json={"message": message, "saveToSentItems": True},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            logger.error(f"Email to {to_email} failed: {type(exc).__name__}")
+            raise ExternalServiceException("Could not send the email") from exc
+    if response.status_code != 202:
+        try:
+            error_code = response.json().get("error", {}).get("code", "")
+        except ValueError:
+            error_code = ""
+        logger.error(f"Email to {to_email} failed with HTTP {response.status_code} {error_code}".rstrip())
+        raise ExternalServiceException("Could not send the email")
+    logger.info(f"Minutes email sent to {to_email} from {settings.TEAMS_CALENDAR_MAILBOX}")
+
+
 async def find_invitation_sender(event_id: str) -> str | None:
     mailbox = quote(str(settings.TEAMS_CALENDAR_MAILBOX), safe="")
     cutoff = datetime.now(timezone.utc) - timedelta(
         days=settings.TEAMS_INVITE_LOOKBACK_DAYS
     )
-    token_url = f"https://login.microsoftonline.com/{settings.MICROSOFT_TENANT_ID}/oauth2/v2.0/token"
     async with httpx.AsyncClient(timeout=30) as client:
         try:
-            auth = await client.post(
-                token_url,
-                data={
-                    "client_id": settings.MICROSOFT_CLIENT_ID,
-                    "client_secret": settings.MICROSOFT_CLIENT_SECRET,
-                    "grant_type": "client_credentials",
-                    "scope": "https://graph.microsoft.com/.default",
-                },
-            )
-            if auth.status_code != 200:
-                raise ExternalServiceException(
-                    f"Microsoft sign-in failed with HTTP {auth.status_code}"
-                )
+            token = await _graph_token(client)
             headers = {
-                "Authorization": f"Bearer {auth.json()['access_token']}",
+                "Authorization": f"Bearer {token}",
                 "Prefer": 'IdType="ImmutableId"',
             }
             url = f"{GRAPH_URL}/users/{mailbox}/mailFolders/inbox/messages"
@@ -161,23 +211,9 @@ async def list_calendar_events() -> tuple[
     window_start = now - timedelta(hours=4)
     window_end = now + timedelta(days=settings.TEAMS_CALENDAR_LOOKAHEAD_DAYS)
     mailbox = quote(str(settings.TEAMS_CALENDAR_MAILBOX), safe="")
-    token_url = f"https://login.microsoftonline.com/{settings.MICROSOFT_TENANT_ID}/oauth2/v2.0/token"
     async with httpx.AsyncClient(timeout=30) as client:
         try:
-            auth = await client.post(
-                token_url,
-                data={
-                    "client_id": settings.MICROSOFT_CLIENT_ID,
-                    "client_secret": settings.MICROSOFT_CLIENT_SECRET,
-                    "grant_type": "client_credentials",
-                    "scope": "https://graph.microsoft.com/.default",
-                },
-            )
-            if auth.status_code != 200:
-                raise ExternalServiceException(
-                    f"Microsoft sign-in failed with HTTP {auth.status_code}"
-                )
-            token = auth.json()["access_token"]
+            token = await _graph_token(client)
             url = f"{GRAPH_URL}/users/{mailbox}/calendar/calendarView"
             params = {
                 "startDateTime": window_start.isoformat(),

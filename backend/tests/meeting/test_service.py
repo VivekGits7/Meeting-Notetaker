@@ -99,82 +99,91 @@ async def test_old_bot_webhook_is_ignored_after_calendar_reschedule(monkeypatch)
     assert result is None
 
 
+TRANSCRIPT_LINES = [
+    SimpleNamespace(speaker_name="Vivek", timestamp_ms=0, text="Ship it Friday."),
+    SimpleNamespace(speaker_name="Aniruddha", timestamp_ms=31000, text="Agreed."),
+]
+MOM_MAILBOX = str(meeting_service.settings.TEAMS_CALENDAR_MAILBOX)
+
+
 class TestDeliverMinutes:
+    async def test_minutes_and_transcript_go_to_the_tcg_person(self, monkeypatch):
+        send = AsyncMock()
+        monkeypatch.setattr(meeting_service, "send_email_from_mailbox", send)
+        meeting = make_meeting()
+
+        await meeting_service._deliver_minutes(meeting, MINUTES, TRANSCRIPT_LINES)
+
+        to_email, subject, html_body, attachments = send.await_args.args
+        assert to_email == "vivek@tcgdigital.com"
+        assert subject.startswith("MOM: Sprint planning")
+        assert "Share API contract" in html_body
+        [(file_name, transcript)] = attachments.items()
+        assert file_name.startswith("Sprint planning transcript") and file_name.endswith(".txt")
+        assert "[00:00:00] Vivek: Ship it Friday." in transcript
+        assert "[00:00:31] Aniruddha: Agreed." in transcript
+        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SENT, "vivek@tcgdigital.com")
+
     async def test_calendar_inviter_is_rechecked_before_email(self, monkeypatch):
         meeting = make_meeting(recipient_email=None, calendar_event_id="graph-event-1")
         monkeypatch.setattr(
             meeting_service, "find_invitation_sender", AsyncMock(return_value="inviter@tcgdigital.com")
         )
         send = AsyncMock()
-        monkeypatch.setattr(meeting_service, "send_email", send)
+        monkeypatch.setattr(meeting_service, "send_email_from_mailbox", send)
 
-        await meeting_service._deliver_minutes(meeting, MINUTES)
+        await meeting_service._deliver_minutes(meeting, MINUTES, TRANSCRIPT_LINES)
 
         meeting.set_recipient_email.assert_awaited_once_with("inviter@tcgdigital.com")
-        send.assert_awaited_once()
         assert send.await_args.args[0] == "inviter@tcgdigital.com"
+        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SENT, "inviter@tcgdigital.com")
 
-    async def test_off_domain_calendar_inviter_gets_no_email(self, monkeypatch):
+    async def test_outside_calendar_inviter_sends_backup_to_mom(self, monkeypatch):
         meeting = make_meeting(recipient_email=None, calendar_event_id="graph-event-1")
         monkeypatch.setattr(
-            meeting_service, "find_invitation_sender", AsyncMock(return_value="inviter@tcg.com")
+            meeting_service, "find_invitation_sender", AsyncMock(return_value="client@partner.com")
         )
         send = AsyncMock()
-        monkeypatch.setattr(meeting_service, "send_email", send)
+        monkeypatch.setattr(meeting_service, "send_email_from_mailbox", send)
 
-        await meeting_service._deliver_minutes(meeting, MINUTES)
+        await meeting_service._deliver_minutes(meeting, MINUTES, TRANSCRIPT_LINES)
 
         meeting.set_recipient_email.assert_not_awaited()
-        send.assert_not_awaited()
-        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SKIPPED, None)
+        assert send.await_args.args[0] == MOM_MAILBOX
+        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SENT_TO_FALLBACK, MOM_MAILBOX)
 
-    async def test_sends_to_allowed_recipient(self, monkeypatch):
-        send = AsyncMock()
-        monkeypatch.setattr(meeting_service, "send_email", send)
-        meeting = make_meeting()
-
-        await meeting_service._deliver_minutes(meeting, MINUTES)
-
-        assert send.await_args.args[0] == "vivek@tcgdigital.com"
-        meeting.set_email_result.assert_awaited_once_with(
-            EmailStatus.SENT, "vivek@tcgdigital.com"
+    async def test_unknown_inviter_sends_backup_to_mom(self, monkeypatch):
+        meeting = make_meeting(recipient_email=None, calendar_event_id="graph-event-1")
+        monkeypatch.setattr(
+            meeting_service, "find_invitation_sender", AsyncMock(side_effect=ExternalServiceException())
         )
+        send = AsyncMock()
+        monkeypatch.setattr(meeting_service, "send_email_from_mailbox", send)
+
+        await meeting_service._deliver_minutes(meeting, MINUTES, TRANSCRIPT_LINES)
+
+        assert send.await_args.args[0] == MOM_MAILBOX
+        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SENT_TO_FALLBACK, MOM_MAILBOX)
 
     @pytest.mark.parametrize("recipient", ["vivek@gmail.com", "vivek@tcg.com", None])
-    async def test_off_domain_or_missing_recipient_skips_email(self, monkeypatch, recipient):
+    async def test_outside_or_missing_recipient_never_gets_the_minutes(self, monkeypatch, recipient):
         send = AsyncMock()
-        monkeypatch.setattr(meeting_service, "send_email", send)
+        monkeypatch.setattr(meeting_service, "send_email_from_mailbox", send)
         meeting = make_meeting(recipient_email=recipient)
 
-        await meeting_service._deliver_minutes(meeting, MINUTES)
+        await meeting_service._deliver_minutes(meeting, MINUTES, TRANSCRIPT_LINES)
 
-        send.assert_not_awaited()
-        meeting.set_email_result.assert_awaited_once_with(
-            EmailStatus.SKIPPED, None
-        )
+        assert [call.args[0] for call in send.await_args_list] == [MOM_MAILBOX]
+        meeting.set_email_result.assert_awaited_once_with(EmailStatus.SENT_TO_FALLBACK, MOM_MAILBOX)
 
-    async def test_primary_failure_does_not_send_elsewhere(self, monkeypatch):
+    async def test_send_failure_does_not_send_elsewhere(self, monkeypatch):
         send = AsyncMock(side_effect=ExternalServiceException())
-        monkeypatch.setattr(meeting_service, "send_email", send)
+        monkeypatch.setattr(meeting_service, "send_email_from_mailbox", send)
         meeting = make_meeting()
 
-        await meeting_service._deliver_minutes(meeting, MINUTES)
+        await meeting_service._deliver_minutes(meeting, MINUTES, TRANSCRIPT_LINES)
 
         assert [call.args[0] for call in send.await_args_list] == ["vivek@tcgdigital.com"]
-        meeting.set_email_result.assert_awaited_once_with(
-            EmailStatus.FAILED, None
-        )
-
-    async def test_both_failures_mark_email_failed(self, monkeypatch):
-        monkeypatch.setattr(
-            meeting_service,
-            "send_email",
-            AsyncMock(side_effect=ExternalServiceException()),
-        )
-        meeting = make_meeting()
-
-        await meeting_service._deliver_minutes(meeting, MINUTES)
-
         meeting.set_email_result.assert_awaited_once_with(EmailStatus.FAILED, None)
 
 
@@ -440,7 +449,7 @@ class TestFinalize:
         )
         meeting.save_minutes.assert_awaited_once_with(MINUTES.model_dump(mode="json"))
         meeting.mark_status.assert_awaited_once_with(MeetingStatus.COMPLETED)
-        deliver.assert_awaited_once_with(meeting, MINUTES)
+        deliver.assert_awaited_once_with(meeting, MINUTES, lines)
 
     async def test_openai_failure_marks_failed(self, monkeypatch):
         meeting = make_meeting()
