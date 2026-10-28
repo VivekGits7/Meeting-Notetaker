@@ -90,6 +90,10 @@ LEFT_BOT_STATES = FINAL_BOT_STATES | {
     AttendeeBotState.LEAVING.value,
     AttendeeBotState.POST_PROCESSING.value,
 }
+LEAVING_BOT_STATES = {
+    AttendeeBotState.LEAVING.value,
+    AttendeeBotState.POST_PROCESSING.value,
+}
 CLOSED_MEETING_STATUSES = {
     MeetingStatus.PROCESSING.value,
     MeetingStatus.COMPLETED.value,
@@ -200,6 +204,22 @@ async def find_meeting_bot(meeting_url: str) -> Optional[Meeting]:
         ):
             return meeting
     return None
+
+
+# Attendee keeps the link locked until the old bot fully ends, so a new bot has to wait for that.
+async def bot_still_leaving(meeting_url: str) -> bool:
+    token = meeting_link_token(meeting_url)
+    recent = datetime.now(timezone.utc) - timedelta(hours=1)
+    for meeting in await Meeting.list_by_link(token):
+        changed_at = meeting.bot_state_changed_at or meeting.join_at or meeting.created_at
+        if (
+            meeting_link_token(meeting.meeting_url) == token
+            and meeting.bot_state in LEAVING_BOT_STATES
+            and changed_at is not None
+            and changed_at >= recent
+        ):
+            return True
+    return False
 
 
 async def send_bot_now(

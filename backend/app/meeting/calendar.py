@@ -20,7 +20,7 @@ from app.logger import get_logger
 from app.mail import is_allowed_recipient
 from app.meeting.enums import InviteOutcome, MeetingStatus
 from app.meeting.model import Meeting, MeetingInvite, MeetingWatch
-from app.meeting.service import find_meeting_bot, send_bot_now
+from app.meeting.service import bot_still_leaving, find_meeting_bot, send_bot_now
 from app.meeting.utils import format_join_time, meeting_link_token, teams_organizer_id
 from app.microsoft import (
     CalendarEvent,
@@ -172,13 +172,18 @@ async def _invite_outcome(
 ) -> tuple[InviteOutcome, Optional[uuid.UUID]]:
     if not is_allowed_recipient(invite.sender_email):
         return InviteOutcome.IGNORED_SENDER, None
-    if invite.is_rescheduled:
+    if invite.is_rescheduled or invite.is_update_only:
         return InviteOutcome.LEFT_TO_CALENDAR, None
     if invite.is_series:
-        # A brand new series is booked by the calendar, only a series the notetaker already knows is a call to join now.
+        # The calendar books a new series in the same pass, so only meetings from before this invite count as known.
         token = meeting_link_token(invite.meeting_url)
         known = await Meeting.list_by_link(token)
-        if not any(meeting_link_token(m.meeting_url) == token for m in known):
+        if not any(
+            meeting_link_token(m.meeting_url) == token
+            and m.created_at is not None
+            and m.created_at < invite.received_at
+            for m in known
+        ):
             return InviteOutcome.LEFT_TO_CALENDAR, None
     elif invite.start_at > now:
         return InviteOutcome.LEFT_TO_CALENDAR, None
@@ -206,6 +211,8 @@ async def _handle_invite(invite: InviteMessage) -> None:
         and invite.start_at <= now < invite.end_at
         and await Meeting.find_by_calendar_event_id(invite.event_id) is None
     ):
+        return
+    if await bot_still_leaving(invite.meeting_url):
         return
     if not await MeetingInvite.claim(invite.message_id, invite.sender_email):
         return

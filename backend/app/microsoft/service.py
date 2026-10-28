@@ -17,6 +17,7 @@ from app.logger import get_logger
 logger = get_logger(__name__)
 
 GRAPH_URL = "https://graph.microsoft.com/v1.0"
+MEETING_UPDATE_TYPES = {"fullUpdate", "informationalUpdate", "silentUpdate", "outdated"}
 TEAMS_LINK = re.compile(
     r"https://(?:[a-z0-9-]+\.)?teams\.microsoft\.com/l/meetup-join/[^\s\"'<>]+", re.I
 )
@@ -64,8 +65,10 @@ class InviteMessage:
     meeting_url: str
     start_at: datetime
     end_at: datetime
+    received_at: datetime
     is_series: bool
     is_rescheduled: bool
+    is_update_only: bool
 
 
 _call_signing_keys: dict = {"keys": None, "fetched_at": 0.0}
@@ -289,16 +292,24 @@ def parse_invite_message(message: dict) -> InviteMessage | None:
     if not url or not event.get("start") or not event.get("end"):
         return None
     sender = ((message.get("sender") or {}).get("emailAddress") or {}).get("address")
+    start_at = _utc_date(event["start"])
+    # Graph fills the previous start on every invite, so only a different time means the meeting moved.
+    previous = message.get("previousStartDateTime") or {}
+    # A forward keeps the FW prefix, an organizer edit to an invite the mailbox already has does not.
+    is_forward = (message.get("subject") or "").strip().lower().startswith(("fw:", "fwd:"))
     return InviteMessage(
         message_id=message["id"],
         sender_email=sender.lower() if sender else None,
         event_id=event["id"],
         title=(event.get("subject") or "Teams meeting")[:255],
         meeting_url=url,
-        start_at=_utc_date(event["start"]),
+        start_at=start_at,
         end_at=_utc_date(event["end"]),
+        received_at=_utc_date({"dateTime": message["receivedDateTime"]}),
         is_series=event.get("type") == "seriesMaster",
-        is_rescheduled=bool(message.get("previousStartDateTime")),
+        is_rescheduled=bool(previous.get("dateTime")) and _utc_date(previous) != start_at,
+        is_update_only=not is_forward
+        and message.get("meetingRequestType") in MEETING_UPDATE_TYPES,
     )
 
 
@@ -307,11 +318,12 @@ async def list_recent_invites(since: datetime) -> list[InviteMessage]:
     async with httpx.AsyncClient(timeout=30) as client:
         try:
             token = await _graph_token(client)
-            url = f"{GRAPH_URL}/users/{mailbox}/mailFolders/inbox/messages"
+            # Exchange moves a forward for a meeting the mailbox already has to Deleted Items, so every folder is read.
+            url = f"{GRAPH_URL}/users/{mailbox}/messages"
             params = {
                 "$filter": f"receivedDateTime ge {since.isoformat()}",
                 "$orderby": "receivedDateTime asc",
-                "$select": "id,receivedDateTime,sender,microsoft.graph.eventMessageRequest/previousStartDateTime",
+                "$select": "id,receivedDateTime,sender,subject,microsoft.graph.eventMessageRequest/previousStartDateTime,microsoft.graph.eventMessageRequest/meetingRequestType",
                 "$expand": "microsoft.graph.eventMessage/event($select=id,subject,start,end,type,isCancelled,onlineMeeting,body)",
                 "$top": "50",
             }

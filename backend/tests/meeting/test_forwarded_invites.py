@@ -24,6 +24,9 @@ def graph_message(**overrides):
     message = {
         "id": "message-1",
         "@odata.type": "#microsoft.graph.eventMessageRequest",
+        "receivedDateTime": "2026-10-28T12:44:30Z",
+        "subject": "FW: Daily standup",
+        "meetingRequestType": "fullUpdate",
         "sender": {"emailAddress": {"address": "User.Two@tcgdigital.com"}},
         "from": {"emailAddress": {"address": "user.one@tcgdigital.com"}},
         "previousStartDateTime": None,
@@ -50,8 +53,10 @@ def forwarded(**overrides):
         "meeting_url": LINK,
         "start_at": NOW - timedelta(hours=3),
         "end_at": NOW - timedelta(hours=2, minutes=30),
+        "received_at": NOW,
         "is_series": False,
         "is_rescheduled": False,
+        "is_update_only": False,
     }
     fields.update(overrides)
     return InviteMessage(**fields)
@@ -82,10 +87,27 @@ def test_forward_is_read_with_the_forwarder_as_sender():
 
 def test_series_and_moved_invites_are_flagged():
     series = graph_message(event={**graph_message()["event"], "type": "seriesMaster"})
-    moved = graph_message(previousStartDateTime={"dateTime": "2026-10-27T10:00:00", "timeZone": "UTC"})
+    moved = graph_message(previousStartDateTime={"dateTime": "2026-10-27T10:00:00.0000000", "timeZone": "UTC"})
 
     assert parse_invite_message(series).is_series
     assert parse_invite_message(moved).is_rescheduled
+
+
+def test_forward_is_not_an_organizer_update():
+    forward = parse_invite_message(graph_message())
+    edit = parse_invite_message(graph_message(subject="Daily standup"))
+    new = parse_invite_message(graph_message(subject="Daily standup", meetingRequestType="newMeetingRequest"))
+
+    assert forward.received_at == datetime(2026, 10, 28, 12, 44, 30, tzinfo=timezone.utc)
+    assert not forward.is_update_only
+    assert edit.is_update_only
+    assert not new.is_update_only
+
+
+def test_forward_with_the_same_start_is_not_a_move():
+    forward = graph_message(previousStartDateTime={"dateTime": "2026-10-28T10:00:00.0000000", "timeZone": "UTC"})
+
+    assert not parse_invite_message(forward).is_rescheduled
 
 
 @pytest.mark.parametrize(
@@ -123,6 +145,7 @@ async def test_recent_invites_reads_every_page(monkeypatch):
     invites = await list_recent_invites(NOW - timedelta(minutes=10))
 
     assert [invite.message_id for invite in invites] == ["message-1", "message-2"]
+    assert seen[0].url.path.endswith("/users/MOM@tcgdigital.com/messages")
     assert "receivedDateTime ge" in seen[0].url.params["$filter"]
     assert "previousStartDateTime" in seen[0].url.params["$select"]
 
@@ -223,6 +246,39 @@ async def test_future_and_moved_meetings_are_left_to_the_calendar(flow, invite):
 
     flow.create.assert_not_awaited()
     assert flow.outcome.await_args.args[1] == InviteOutcome.LEFT_TO_CALENDAR
+
+
+async def test_organizer_edit_after_the_meeting_does_not_call_the_bot(flow):
+    await calendar._handle_invite(forwarded(is_update_only=True))
+
+    flow.create.assert_not_awaited()
+    assert flow.outcome.await_args.args[1] == InviteOutcome.LEFT_TO_CALENDAR
+
+
+async def test_series_booked_in_the_same_pass_is_not_joined_now(flow):
+    flow.known.return_value = [
+        stored_meeting(bot_state="scheduled", status=MeetingStatus.SCHEDULED.value, join_at=NOW + timedelta(days=1), created_at=NOW + timedelta(seconds=30))
+    ]
+
+    await calendar._handle_invite(forwarded(is_series=True, start_at=NOW + timedelta(days=1)))
+
+    flow.create.assert_not_awaited()
+    assert flow.outcome.await_args.args[1] == InviteOutcome.LEFT_TO_CALENDAR
+
+
+async def test_forward_waits_while_the_old_bot_is_still_leaving(flow):
+    flow.known.return_value = [stored_meeting(bot_state="post_processing", status=MeetingStatus.IN_PROGRESS.value, join_at=NOW - timedelta(minutes=20))]
+
+    await calendar._handle_invite(forwarded())
+
+    flow.claim.assert_not_awaited()
+    flow.create.assert_not_awaited()
+
+    flow.known.return_value = [stored_meeting(join_at=NOW - timedelta(minutes=20))]
+
+    await calendar._handle_invite(forwarded())
+
+    assert flow.outcome.await_args.args[1] == InviteOutcome.BOT_SENT
 
 
 async def test_new_series_is_booked_by_the_calendar_not_joined_now(flow):
