@@ -1,6 +1,7 @@
 import asyncio
+import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional
 
 from fastapi import BackgroundTasks
@@ -33,13 +34,19 @@ from app.logger import get_logger
 from app.mail import EmailProvider, is_allowed_recipient, send_email
 from app.meeting.enums import (
     EmailStatus,
+    MeetingJoinTrigger,
     MeetingPlatform,
     MeetingSortBy,
     MeetingStatus,
     NoTranscriptReason,
     UtteranceSource,
 )
-from app.meeting.model import AttendeeWebhookEvent, Meeting, MeetingUtterance
+from app.meeting.model import (
+    AttendeeWebhookEvent,
+    Meeting,
+    MeetingUtterance,
+    MeetingWatch,
+)
 from app.meeting.schemas import (
     CreateMeetingRequest,
     LiveTranscriptData,
@@ -54,17 +61,25 @@ from app.meeting.utils import (
     build_transcript_file,
     build_transcript_text,
     detect_platform,
+    format_join_time,
     is_valid_uuid,
     live_transcript_hub,
+    meeting_link_token,
     render_minutes_email,
 )
 from app.microsoft import (
+    MeetingCallEventType,
+    MeetingNotification,
+    SubscriptionLifecycleEvent,
     TeamsCallInvite,
     find_invitation_sender,
     find_user_email,
     list_event_attendees,
+    parse_meeting_notifications,
     reject_teams_call,
+    renew_meeting_subscription,
     send_email_from_mailbox,
+    verify_validation_tokens,
 )
 from app.mom import MeetingMinutes, generate_minutes
 
@@ -79,6 +94,25 @@ CLOSED_MEETING_STATUSES = {
     MeetingStatus.PROCESSING.value,
     MeetingStatus.COMPLETED.value,
 }
+
+BOT_STATE_LOG_TEXT = {
+    AttendeeBotState.READY.value: "bot created",
+    AttendeeBotState.SCHEDULED.value: "bot scheduled",
+    AttendeeBotState.STAGED.value: "bot getting ready to join",
+    AttendeeBotState.JOINING.value: "bot joining",
+    AttendeeBotState.WAITING_ROOM.value: "bot waiting in the lobby",
+    AttendeeBotState.JOINED_NOT_RECORDING.value: "bot joined",
+    AttendeeBotState.JOINED_RECORDING.value: "bot recording",
+    AttendeeBotState.JOINED_RECORDING_PAUSED.value: "recording paused",
+    AttendeeBotState.JOINED_RECORDING_PERMISSION_DENIED.value: "recording not allowed in this meeting",
+    AttendeeBotState.LEAVING.value: "bot leaving",
+    AttendeeBotState.POST_PROCESSING.value: "bot saving the recording",
+    AttendeeBotState.ENDED.value: "bot left the meeting",
+    AttendeeBotState.FATAL_ERROR.value: "bot failed",
+    AttendeeBotState.DATA_DELETED.value: "bot data deleted",
+}
+
+_live_transcript_started: set[str] = set()
 
 BOT_STATE_TO_MEETING_STATUS = {
     AttendeeBotState.SCHEDULED.value: MeetingStatus.SCHEDULED,
@@ -135,7 +169,63 @@ async def create_meeting(
         await meeting.mark_status(MeetingStatus.FAILED, get_user_friendly_message(e))
         raise
     await meeting.set_bot(bot.id, bot.state)
+    logger.info(
+        f'Meeting {meeting.meeting_id}: bot booked for {format_join_time(data.join_at)} from the console for "{meeting.title}", minutes to {recipient_email}'
+    )
     return MeetingData(**meeting.to_public_dict())
+
+
+def _blocks_new_bot(meeting: Meeting, now: datetime) -> bool:
+    if not meeting.bot_id or meeting.bot_state in LEFT_BOT_STATES:
+        return False
+    started_at = meeting.join_at or meeting.created_at
+    if meeting.status in (MeetingStatus.JOINING.value, MeetingStatus.IN_PROGRESS.value):
+        return started_at is None or started_at >= now - timedelta(
+            seconds=settings.BOT_MAX_UPTIME_SECONDS
+        )
+    # Attendee keeps one bot per link per day, so a bot booked for later today still holds the link.
+    return (
+        meeting.status == MeetingStatus.SCHEDULED.value
+        and meeting.join_at is not None
+        and meeting.join_at.astimezone(timezone.utc).date() == now.date()
+    )
+
+
+async def find_meeting_bot(meeting_url: str) -> Optional[Meeting]:
+    token = meeting_link_token(meeting_url)
+    now = datetime.now(timezone.utc)
+    for meeting in await Meeting.list_by_link(token):
+        if meeting_link_token(meeting.meeting_url) == token and _blocks_new_bot(
+            meeting, now
+        ):
+            return meeting
+    return None
+
+
+async def send_bot_now(
+    title: str, meeting_url: str, recipient: Optional[str], source: str
+) -> Optional[Meeting]:
+    if await find_meeting_bot(meeting_url):
+        logger.info(f"Notetaker is already in the meeting for {source}")
+        return None
+    meeting = await Meeting.create(
+        title, meeting_url, detect_platform(meeting_url), recipient, None
+    )
+    try:
+        bot = await create_bot(build_bot_payload(str(meeting.meeting_id), meeting_url, None))
+    except BotAlreadyAddedException as exc:
+        await meeting.mark_status(MeetingStatus.FAILED, exc.detail)
+        logger.info(f"Notetaker is already in the meeting for {source}")
+        return None
+    except ExternalServiceException as exc:
+        await meeting.mark_status(MeetingStatus.FAILED, get_user_friendly_message(exc))
+        logger.error(f"Could not send the notetaker for {source}: {exc}")
+        return None
+    await meeting.set_bot(bot.id, bot.state)
+    logger.info(
+        f'Meeting {meeting.meeting_id}: bot sent now to "{title}" from {source}, minutes to {recipient or "the MOM mailbox"}'
+    )
+    return meeting
 
 
 async def join_from_teams_call(invite: TeamsCallInvite) -> None:
@@ -150,25 +240,73 @@ async def join_from_teams_call(invite: TeamsCallInvite) -> None:
             recipient = email if is_allowed_recipient(email) else None
         except ExternalServiceException as exc:
             logger.warning(f"Could not identify who invited the notetaker on Teams call {invite.call_id}: {exc}")
-    meeting = await Meeting.create(
+    await send_bot_now(
         settings.TEAMS_CALL_MEETING_TITLE,
         invite.meeting_url,
-        detect_platform(invite.meeting_url),
         recipient,
-        None,
+        f"Teams call {invite.call_id}",
     )
-    try:
-        bot = await create_bot(build_bot_payload(str(meeting.meeting_id), invite.meeting_url, None))
-    except BotAlreadyAddedException as exc:
-        await meeting.mark_status(MeetingStatus.FAILED, exc.detail)
-        logger.info(f"Notetaker is already in the meeting for Teams call {invite.call_id}")
+
+
+def _should_join(watch: MeetingWatch, notification: MeetingNotification) -> bool:
+    anyone = settings.TEAMS_MEETING_JOIN_TRIGGER == MeetingJoinTrigger.ANYONE
+    if notification.event_type == MeetingCallEventType.CALL_STARTED.value:
+        return anyone
+    if (
+        notification.event_type != MeetingCallEventType.ROSTER_UPDATED.value
+        or not notification.joined_user_ids
+    ):
+        return False
+    hosts = {
+        user_id.lower()
+        for user_id in (watch.organizer_id, watch.recipient_user_id)
+        if user_id
+    }
+    return anyone or bool(hosts & set(notification.joined_user_ids))
+
+
+async def _apply_meeting_notification(notification: MeetingNotification) -> None:
+    watch = await MeetingWatch.find_by_subscription_id(notification.subscription_id)
+    if watch is None:
+        logger.warning(
+            f"Teams meeting event for unknown subscription {notification.subscription_id}"
+        )
         return
-    except ExternalServiceException as exc:
-        await meeting.mark_status(MeetingStatus.FAILED, get_user_friendly_message(exc))
-        logger.error(f"Could not send the notetaker for Teams call {invite.call_id}: {exc}")
+    if notification.lifecycle_event == SubscriptionLifecycleEvent.SUBSCRIPTION_REMOVED.value:
+        await watch.clear_subscription()
         return
-    await meeting.set_bot(bot.id, bot.state)
-    logger.info(f"Notetaker sent to meeting {meeting.meeting_id} from Teams call {invite.call_id}")
+    if notification.lifecycle_event == SubscriptionLifecycleEvent.REAUTHORIZATION_REQUIRED.value:
+        expires_at = await renew_meeting_subscription(watch.subscription_id)
+        if expires_at:
+            await watch.set_subscription(watch.subscription_id, expires_at)
+        else:
+            await watch.clear_subscription()
+        return
+    if notification.lifecycle_event or not _should_join(watch, notification):
+        return
+    await watch.touch()
+    await send_bot_now(
+        watch.title,
+        watch.meeting_url,
+        watch.recipient_email,
+        f"Teams meeting event on {watch.title}",
+    )
+
+
+async def handle_meeting_events(body: dict) -> None:
+    items = [item for item in body.get("value") or [] if isinstance(item, dict)]
+    if any("encryptedContent" in item for item in items) and not await verify_validation_tokens(
+        body.get("validationTokens")
+    ):
+        logger.warning("Teams meeting events failed the Microsoft token check and were ignored")
+        return
+    for notification in parse_meeting_notifications(body):
+        try:
+            await _apply_meeting_notification(notification)
+        except Exception:
+            logger.exception(
+                f"Could not handle a Teams meeting event for subscription {notification.subscription_id}"
+            )
 
 
 async def get_meeting_detail(meeting_id: str) -> MeetingDetailData:
@@ -197,6 +335,7 @@ async def request_bot_leave(meeting_id: str) -> MeetingData:
     if not meeting.bot_id or meeting.bot_state in LEFT_BOT_STATES:
         raise ConflictException("The bot is not in this meeting anymore")
     await leave_bot(meeting.bot_id)
+    logger.info(f"Meeting {meeting.meeting_id}: leave requested from the console")
     await meeting.update_progress(AttendeeBotState.LEAVING.value, None)
     await _publish_status(meeting.meeting_id)
     return MeetingData(**meeting.to_public_dict())
@@ -209,6 +348,7 @@ async def regenerate_minutes(
     if meeting.bot_state not in FINAL_BOT_STATES:
         raise ConflictException("Minutes can be generated only after the meeting ends")
     await meeting.mark_status(MeetingStatus.PROCESSING)
+    logger.info(f"Meeting {meeting.meeting_id}: minutes requested again")
     await _publish_status(meeting.meeting_id)
     background_tasks.add_task(finalize_meeting, str(meeting.meeting_id))
     return MeetingData(**meeting.to_public_dict())
@@ -245,30 +385,35 @@ async def finalize_meeting(meeting_id: str) -> None:
         if meeting is None:
             return
 
+        _live_transcript_started.discard(meeting_id)
         await _sync_final_transcript(meeting)
         utterances = await MeetingUtterance.list_by_meeting(meeting.meeting_id)
         if not utterances:
             reason = await _no_transcript_reason(meeting)
-            logger.warning(f"No transcript for meeting {meeting_id}: {reason.name}")
+            logger.warning(f"Meeting {meeting_id}: no minutes, {reason.value.lower()}")
             await meeting.mark_status(MeetingStatus.FAILED, reason.value)
             await _publish_status(meeting.meeting_id)
             return
 
+        logger.info(f"Meeting {meeting_id}: writing minutes from {len(utterances)} transcript lines")
+        started = time.monotonic()
         minutes = await generate_minutes(build_transcript_text(utterances))
         await meeting.save_minutes(minutes.model_dump(mode="json"))
         await meeting.mark_status(MeetingStatus.COMPLETED)
         await _publish_status(meeting.meeting_id)
-        logger.info(f"Minutes ready for meeting {meeting_id}")
+        logger.info(
+            f"Meeting {meeting_id}: minutes ready in {time.monotonic() - started:.0f}s, outcomes: {len(minutes.outcomes)}, open questions: {len(minutes.open_questions)}"
+        )
 
         try:
             await _deliver_minutes(meeting, minutes, utterances)
         except Exception as email_error:
-            logger.error(f"Minutes email step failed for {meeting_id}: {email_error}")
+            logger.error(f"Meeting {meeting_id}: minutes email step failed: {email_error}")
             await meeting.set_email_result(EmailStatus.FAILED, None)
         await _publish_status(meeting.meeting_id)
 
     except Exception as e:
-        logger.error(f"Finalize failed for meeting {meeting_id}: {e}", exc_info=True)
+        logger.error(f"Meeting {meeting_id}: minutes failed: {e}", exc_info=True)
         if meeting is not None:
             try:
                 await meeting.mark_status(
@@ -318,6 +463,9 @@ async def _store_live_utterance(meeting: Meeting, data: dict) -> None:
         meeting.meeting_id, utterance, UtteranceSource.REALTIME
     )
     if line is not None:
+        if str(meeting.meeting_id) not in _live_transcript_started:
+            _live_transcript_started.add(str(meeting.meeting_id))
+            logger.info(f"Meeting {meeting.meeting_id}: live transcript started")
         message = WSUtteranceMessage(data=UtteranceData(**line.to_public_dict()))
         live_transcript_hub.publish(meeting.meeting_id, message.model_dump(mode="json"))
 
@@ -326,9 +474,10 @@ async def _apply_state_change(
     meeting: Meeting, data: dict, background_tasks: BackgroundTasks
 ) -> None:
     change = AttendeeStateChange.model_validate(data)
-    logger.info(
-        f"Meeting {meeting.meeting_id} bot {change.old_state} -> {change.new_state} {change.event_sub_type or ''}"
-    )
+    step = BOT_STATE_LOG_TEXT.get(change.new_state, f"bot {change.new_state}")
+    reason = f", {change.event_sub_type}" if change.event_sub_type else ""
+    level = logger.warning if change.new_state == AttendeeBotState.FATAL_ERROR.value else logger.info
+    level(f"Meeting {meeting.meeting_id}: {step}{reason}")
     applied = await meeting.update_progress(
         change.new_state,
         BOT_STATE_TO_MEETING_STATUS.get(change.new_state),
@@ -336,7 +485,7 @@ async def _apply_state_change(
     )
     if not applied:
         logger.info(
-            f"Skipped stale bot state {change.new_state} for meeting {meeting.meeting_id}"
+            f"Meeting {meeting.meeting_id}: skipped an older bot update, {change.new_state}"
         )
         return
     await _publish_status(meeting.meeting_id)
@@ -344,6 +493,7 @@ async def _apply_state_change(
     if change.new_state in FINAL_BOT_STATES and await Meeting.claim_for_processing(
         meeting.meeting_id
     ):
+        logger.info(f"Meeting {meeting.meeting_id}: meeting over, building the minutes")
         background_tasks.add_task(finalize_meeting, str(meeting.meeting_id))
 
 
@@ -377,6 +527,7 @@ async def _wait_for_final_transcript(bot_id: str) -> None:
 async def _sync_final_transcript(meeting: Meeting) -> None:
     if not meeting.bot_id:
         return
+    logger.info(f"Meeting {meeting.meeting_id}: fetching the final transcript")
     try:
         await _wait_for_final_transcript(meeting.bot_id)
         final_utterances: List[AttendeeUtterance] = [
@@ -384,12 +535,17 @@ async def _sync_final_transcript(meeting: Meeting) -> None:
         ]
     except ExternalServiceException:
         logger.warning(
-            f"Final transcript fetch failed for {meeting.meeting_id}, falling back to live lines"
+            f"Meeting {meeting.meeting_id}: final transcript fetch failed, using the live lines"
         )
         return
     if final_utterances:
         await MeetingUtterance.replace_all(meeting.meeting_id, final_utterances)
         live_transcript_hub.resync(meeting.meeting_id)
+        logger.info(
+            f"Meeting {meeting.meeting_id}: final transcript saved, {len(final_utterances)} lines"
+        )
+    else:
+        logger.info(f"Meeting {meeting.meeting_id}: final transcript is empty, keeping the live lines")
 
 
 # Live updates are best effort, a failure here must never undo the change that triggered it.
@@ -457,8 +613,14 @@ async def _deliver_minutes(
         if settings.EMAIL_PROVIDER == EmailProvider.MICROSOFT.value
         else send_email
     )
+    if sent_status == EmailStatus.SENT_TO_FALLBACK:
+        logger.info(f"Meeting {meeting.meeting_id}: no TCG recipient, minutes go to the MOM mailbox")
     try:
         await send(to_email, subject, html_body, {file_name: transcript})
         await meeting.set_email_result(sent_status, to_email)
+        logger.info(
+            f"Meeting {meeting.meeting_id}: minutes emailed to {to_email} with the transcript attached"
+        )
     except ExternalServiceException:
         await meeting.set_email_result(EmailStatus.FAILED, None)
+        logger.error(f"Meeting {meeting.meeting_id}: minutes email failed")

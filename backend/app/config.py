@@ -179,6 +179,56 @@ class Settings(BaseSettings):
         default="Teams meeting", description="Title for meetings joined from a Teams invite"
     )
 
+    # TEAMS FORWARDED INVITES
+    TEAMS_FORWARD_JOIN_ENABLED: bool = Field(
+        default=True, description="Send the notetaker now when a meeting invite is forwarded to the mailbox again"
+    )
+    TEAMS_FORWARD_WINDOW_MINUTES: int = Field(
+        default=10, ge=2, le=60, description="How recent a forwarded invite must be to send the notetaker"
+    )
+
+    # TEAMS MEETING EVENTS
+    TEAMS_MEETING_EVENTS_ENABLED: bool = Field(
+        default=False, description="Send the notetaker when the organizer or inviter joins a watched meeting"
+    )
+    TEAMS_MEETING_EVENTS_NOTIFICATION_URL: str = Field(
+        default="", description="Public HTTPS URL of the Teams meeting events webhook"
+    )
+    TEAMS_MEETING_EVENTS_CLIENT_STATE: str = Field(
+        default="", max_length=128, description="Shared secret Microsoft sends back with every meeting event"
+    )
+    TEAMS_MEETING_EVENTS_CERT_PATH: str = Field(
+        default="certs/teams-meeting-events.pem", description="Public certificate Microsoft encrypts meeting events with"
+    )
+    TEAMS_MEETING_EVENTS_KEY_PATH: str = Field(
+        default="certs/teams-meeting-events.key", description="Private key that decrypts meeting events"
+    )
+    TEAMS_MEETING_EVENTS_CERT_ID: str = Field(
+        default="notetaker-meeting-events-1", max_length=128, description="Name of the certificate sent to Microsoft"
+    )
+    TEAMS_MEETING_EVENTS_GRAPH_URL: str = Field(
+        default="https://graph.microsoft.com/beta", description="Graph version that sends meeting events with their details"
+    )
+    TEAMS_MEETING_EVENTS_KEYS_URL: str = Field(
+        default="https://login.microsoftonline.com/common/discovery/keys",
+        description="Microsoft keys that sign meeting event validation tokens",
+    )
+    TEAMS_MEETING_EVENTS_PUBLISHER_ID: str = Field(
+        default="0bf30f3b-4a52-48df-9a82-234910c4a086", description="Microsoft Graph change tracking app ID"
+    )
+    TEAMS_MEETING_SUBSCRIPTION_MINUTES: int = Field(
+        default=4200, ge=60, le=4230, description="Lifetime of each meeting events subscription"
+    )
+    TEAMS_MEETING_SUBSCRIPTION_RENEW_MINUTES: int = Field(
+        default=720, ge=30, description="Renew a subscription when this little time is left"
+    )
+    TEAMS_MEETING_WATCH_IDLE_DAYS: int = Field(
+        default=30, ge=1, description="Stop watching a meeting link after this many days without use"
+    )
+    TEAMS_MEETING_JOIN_TRIGGER: Literal["organizer_or_inviter", "anyone"] = Field(
+        default="organizer_or_inviter", description="Who has to join before the notetaker is sent"
+    )
+
     # OPENAI
     OPENAI_API_KEY: str = Field(default="", description="OpenAI API key")
     OPENAI_MOM_MODEL: str = Field(
@@ -227,6 +277,17 @@ class Settings(BaseSettings):
         self.SIGNUP_EMAIL_DOMAINS = sorted(
             {d.lower().lstrip("@") for d in self.SIGNUP_EMAIL_DOMAINS}
         )
+        return self
+
+    @model_validator(mode="after")
+    def validate_meeting_events(self) -> "Settings":
+        if self.TEAMS_MEETING_EVENTS_ENABLED and (
+            not self.TEAMS_MEETING_EVENTS_NOTIFICATION_URL.startswith("https://")
+            or len(self.TEAMS_MEETING_EVENTS_CLIENT_STATE) < 32
+        ):
+            raise ValueError(
+                "TEAMS_MEETING_EVENTS_ENABLED needs an https TEAMS_MEETING_EVENTS_NOTIFICATION_URL and a TEAMS_MEETING_EVENTS_CLIENT_STATE of at least 32 characters"
+            )
         return self
 
     @model_validator(mode="after")

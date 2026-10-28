@@ -34,7 +34,7 @@ docker compose logs -f --tail 100 attendee-scheduler       # launches bots at th
 docker compose logs -f --tail 100 attendee-postgres        # Attendee database
 docker compose logs -f --tail 100 attendee-redis           # job queue between the services
 ```
-
+          
 ## Backend
 
 ### Redeploy

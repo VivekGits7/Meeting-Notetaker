@@ -14,6 +14,7 @@ from fastapi import (
     WebSocketDisconnect,
     status,
 )
+from fastapi.responses import PlainTextResponse
 
 from app.attendee import AttendeeWebhookEnvelope, verify_attendee_signature
 from app.auth.model import User
@@ -55,6 +56,7 @@ from app.meeting.service import (
     get_live_snapshot,
     get_meeting_detail,
     handle_attendee_webhook,
+    handle_meeting_events,
     join_from_teams_call,
     list_meetings,
     regenerate_minutes,
@@ -436,6 +438,62 @@ async def teams_call_webhook_endpoint(
         raise
     except Exception as e:
         logger.error(f"Teams call webhook error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@webhook_router.post(
+    "/teams-meetings",
+    response_model=BaseResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Receive Teams meeting join events",
+    responses={
+        **COMMON_ERROR_RESPONSES,
+        200: {
+            "content": {"text/plain": {"example": "Validation token from Microsoft"}},
+            "description": "Validation token echoed back when Microsoft checks the URL",
+        },
+        202: {"model": BaseResponse, "description": "Notification accepted"},
+        400: {"model": BadRequestResponse, "description": "Body is not a valid notification"},
+        404: {"model": NotFoundResponse, "description": "Teams meeting events are turned off"},
+    },
+)
+@limiter.limit(settings.WEBHOOK_RATE_LIMIT)
+async def teams_meeting_events_webhook_endpoint(
+    request: Request,
+    background_tasks: BackgroundTasks,
+    validation_token: Optional[str] = Query(
+        None,
+        alias="validationToken",
+        max_length=4096,
+        description="Sent by Microsoft once when a subscription is created",
+    ),
+) -> BaseResponse | PlainTextResponse:
+    """
+    Send the notetaker when the organizer or the inviter joins a watched Teams meeting.
+
+    - called by Microsoft Graph, not by the frontend
+    - **validationToken**: optional query param, echoed back as plain text to confirm the URL
+    - each event is checked against the client state, the Microsoft validation tokens and our certificate
+    - events are handled after the reply, so Microsoft always gets 202 fast
+    - returns 404 while TEAMS_MEETING_EVENTS_ENABLED is off
+    """
+    try:
+        if not settings.TEAMS_MEETING_EVENTS_ENABLED:
+            raise NotFoundException("Teams meeting events are turned off")
+        if validation_token is not None:
+            return PlainTextResponse(validation_token, status_code=status.HTTP_200_OK)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise BadRequestException("Notification body must be valid JSON")
+        if not isinstance(body, dict):
+            raise BadRequestException("Notification body must be a JSON object")
+        background_tasks.add_task(handle_meeting_events, body)
+        return BaseResponse(success=True, message="Notification received")
+    except (HTTPException, AppException):
+        raise
+    except Exception as e:
+        logger.error(f"Teams meeting events webhook error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

@@ -48,3 +48,28 @@ CREATE TABLE IF NOT EXISTS attendee_webhook_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+CREATE TABLE IF NOT EXISTS meeting_invites (
+    meeting_invite_id UUID PRIMARY KEY,
+    invite_message_id TEXT NOT NULL UNIQUE,
+    sender_email VARCHAR(320),
+    meeting_id UUID REFERENCES meetings (meeting_id) ON DELETE SET NULL,
+    outcome VARCHAR(32) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS meeting_watches (
+    meeting_watch_id UUID PRIMARY KEY,
+    link_token TEXT NOT NULL UNIQUE,
+    meeting_url TEXT NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    organizer_id VARCHAR(64),
+    recipient_email VARCHAR(320),
+    recipient_user_id VARCHAR(64),
+    subscription_id VARCHAR(64) UNIQUE,
+    subscription_expires_at TIMESTAMPTZ,
+    last_used_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);

@@ -45,4 +45,4 @@ async def send_email(
     except (aiosmtplib.SMTPException, OSError) as e:
         logger.error(f"Email to {to_email} failed: {type(e).__name__}")
         raise ExternalServiceException("Could not send the email") from e
-    logger.info(f"Minutes email sent to {to_email} from {settings.SMTP_FROM_EMAIL}")
+    logger.debug(f"Minutes email sent to {to_email} from {settings.SMTP_FROM_EMAIL}")

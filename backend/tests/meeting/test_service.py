@@ -633,6 +633,7 @@ class TestJoinFromTeamsCall:
         monkeypatch.setattr(meeting_service, "reject_teams_call", mocks.reject)
         monkeypatch.setattr(meeting_service, "find_user_email", mocks.email)
         monkeypatch.setattr(meeting_service.Meeting, "create", mocks.create)
+        monkeypatch.setattr(meeting_service.Meeting, "list_by_link", AsyncMock(return_value=[]))
         monkeypatch.setattr(meeting_service, "create_bot", mocks.bot)
         return mocks
 

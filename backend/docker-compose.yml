@@ -14,6 +14,8 @@ services:
       ATTENDEE_WEBHOOK_URL: http://meeting-notetaker-backend:8010/api/webhooks/attendee
     ports:
       - "${BACKEND_PORT:-9902}:8010"
+    volumes:
+      - ./certs:/app/certs:ro
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://localhost:8010/health || exit 1"]
       interval: 30s

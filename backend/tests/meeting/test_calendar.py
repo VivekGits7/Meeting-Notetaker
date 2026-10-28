@@ -168,7 +168,7 @@ async def test_graph_calendar_reads_every_page(monkeypatch):
 
 async def test_new_calendar_event_creates_one_scheduled_bot(monkeypatch):
     meeting = SimpleNamespace(
-        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        meeting_id="meeting-1", bot_id=None, recipient_email="user.one@tcgdigital.com", set_bot=AsyncMock(),
         mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
     )
     find = AsyncMock(return_value=None)
@@ -190,7 +190,7 @@ async def test_new_calendar_event_creates_one_scheduled_bot(monkeypatch):
 async def test_each_day_of_a_repeating_meeting_gets_its_own_bot(monkeypatch):
     monkeypatch.setattr(calendar.settings, "TEAMS_CALENDAR_SKIP_RECURRING", False)
     meeting = SimpleNamespace(
-        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        meeting_id="meeting-1", bot_id=None, recipient_email="user.one@tcgdigital.com", set_bot=AsyncMock(),
         mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
     )
     insert = AsyncMock(return_value=meeting)
@@ -222,7 +222,7 @@ async def test_repeating_meeting_is_skipped_when_turned_off(monkeypatch):
 
 async def test_off_domain_inviter_is_not_saved_as_recipient(monkeypatch):
     meeting = SimpleNamespace(
-        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        meeting_id="meeting-1", bot_id=None, recipient_email="user.one@tcgdigital.com", set_bot=AsyncMock(),
         mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
     )
     insert = AsyncMock(return_value=meeting)
@@ -238,7 +238,7 @@ async def test_off_domain_inviter_is_not_saved_as_recipient(monkeypatch):
 
 async def test_invite_to_running_meeting_sends_bot_now(monkeypatch):
     meeting = SimpleNamespace(
-        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        meeting_id="meeting-1", bot_id=None, recipient_email="user.one@tcgdigital.com", set_bot=AsyncMock(),
         mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
     )
     create = AsyncMock(return_value=SimpleNamespace(id="bot-1", state="joining"))
@@ -256,7 +256,7 @@ async def test_invite_to_running_meeting_sends_bot_now(monkeypatch):
 async def test_invite_for_meeting_that_already_has_a_bot_is_not_retried(monkeypatch):
     current = event()
     meeting = SimpleNamespace(
-        meeting_id="meeting-1", bot_id=None, set_bot=AsyncMock(),
+        meeting_id="meeting-1", bot_id=None, recipient_email="user.one@tcgdigital.com", set_bot=AsyncMock(),
         mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
     )
     monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=None))

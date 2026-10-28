@@ -55,6 +55,19 @@ class TeamsCallInvite:
     inviter_id: str | None
 
 
+@dataclass(frozen=True)
+class InviteMessage:
+    message_id: str
+    sender_email: str | None
+    event_id: str
+    title: str
+    meeting_url: str
+    start_at: datetime
+    end_at: datetime
+    is_series: bool
+    is_rescheduled: bool
+
+
 _call_signing_keys: dict = {"keys": None, "fetched_at": 0.0}
 
 
@@ -91,7 +104,9 @@ async def send_email_from_mailbox(
                 "@odata.type": "#microsoft.graph.fileAttachment",
                 "name": name,
                 "contentType": "text/plain",
-                "contentBytes": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+                "contentBytes": base64.b64encode(content.encode("utf-8")).decode(
+                    "ascii"
+                ),
             }
             for name, content in (text_attachments or {}).items()
         ],
@@ -112,9 +127,13 @@ async def send_email_from_mailbox(
             error_code = response.json().get("error", {}).get("code", "")
         except ValueError:
             error_code = ""
-        logger.error(f"Email to {to_email} failed with HTTP {response.status_code} {error_code}".rstrip())
+        logger.error(
+            f"Email to {to_email} failed with HTTP {response.status_code} {error_code}".rstrip()
+        )
         raise ExternalServiceException("Could not send the email")
-    logger.info(f"Minutes email sent to {to_email} from {settings.TEAMS_CALENDAR_MAILBOX}")
+    logger.debug(
+        f"Minutes email sent to {to_email} from {settings.TEAMS_CALENDAR_MAILBOX}"
+    )
 
 
 async def list_event_attendees(event_id: str) -> list[EventAttendee]:
@@ -125,7 +144,10 @@ async def list_event_attendees(event_id: str) -> list[EventAttendee]:
             response = await client.get(
                 f"{GRAPH_URL}/users/{mailbox}/events/{quote(event_id, safe='')}",
                 params={"$select": "organizer,attendees"},
-                headers={"Authorization": f"Bearer {token}", "Prefer": 'IdType="ImmutableId"'},
+                headers={
+                    "Authorization": f"Bearer {token}",
+                    "Prefer": 'IdType="ImmutableId"',
+                },
             )
             if response.status_code != 200:
                 raise ExternalServiceException(
@@ -133,15 +155,21 @@ async def list_event_attendees(event_id: str) -> list[EventAttendee]:
                 )
             event = response.json()
         except (httpx.HTTPError, KeyError, ValueError) as exc:
-            raise ExternalServiceException("Could not read the Microsoft event") from exc
+            raise ExternalServiceException(
+                "Could not read the Microsoft event"
+            ) from exc
     people = [event.get("organizer") or {}] + [
-        attendee for attendee in event.get("attendees") or [] if attendee.get("type") != "resource"
+        attendee
+        for attendee in event.get("attendees") or []
+        if attendee.get("type") != "resource"
     ]
     attendees: list[EventAttendee] = []
     for person in people:
         address = person.get("emailAddress") or {}
         if address.get("address"):
-            attendees.append(EventAttendee(name=address.get("name") or "", email=address["address"]))
+            attendees.append(
+                EventAttendee(name=address.get("name") or "", email=address["address"])
+            )
     return attendees
 
 
@@ -183,7 +211,8 @@ async def find_invitation_sender(event_id: str) -> str | None:
                 page = response.json()
                 for message in page.get("value", []):
                     if (
-                        message.get("@odata.type") == "#microsoft.graph.eventMessageRequest"
+                        message.get("@odata.type")
+                        == "#microsoft.graph.eventMessageRequest"
                         and (message.get("event") or {}).get("id") in event_ids
                     ):
                         return (
@@ -248,6 +277,74 @@ def parse_calendar_event(event: dict) -> CalendarEvent | None:
     )
 
 
+def parse_invite_message(message: dict) -> InviteMessage | None:
+    event = message.get("event") or {}
+    if (
+        message.get("@odata.type") != "#microsoft.graph.eventMessageRequest"
+        or not event.get("id")
+        or event.get("isCancelled")
+    ):
+        return None
+    url = _meeting_url(event)
+    if not url or not event.get("start") or not event.get("end"):
+        return None
+    sender = ((message.get("sender") or {}).get("emailAddress") or {}).get("address")
+    return InviteMessage(
+        message_id=message["id"],
+        sender_email=sender.lower() if sender else None,
+        event_id=event["id"],
+        title=(event.get("subject") or "Teams meeting")[:255],
+        meeting_url=url,
+        start_at=_utc_date(event["start"]),
+        end_at=_utc_date(event["end"]),
+        is_series=event.get("type") == "seriesMaster",
+        is_rescheduled=bool(message.get("previousStartDateTime")),
+    )
+
+
+async def list_recent_invites(since: datetime) -> list[InviteMessage]:
+    mailbox = quote(str(settings.TEAMS_CALENDAR_MAILBOX), safe="")
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            token = await _graph_token(client)
+            url = f"{GRAPH_URL}/users/{mailbox}/mailFolders/inbox/messages"
+            params = {
+                "$filter": f"receivedDateTime ge {since.isoformat()}",
+                "$orderby": "receivedDateTime asc",
+                "$select": "id,receivedDateTime,sender,microsoft.graph.eventMessageRequest/previousStartDateTime",
+                "$expand": "microsoft.graph.eventMessage/event($select=id,subject,start,end,type,isCancelled,onlineMeeting,body)",
+                "$top": "50",
+            }
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Prefer": 'outlook.timezone="UTC", IdType="ImmutableId"',
+            }
+            invites: list[InviteMessage] = []
+            while url:
+                response = await client.get(url, params=params, headers=headers)
+                if response.status_code != 200:
+                    raise ExternalServiceException(
+                        f"Microsoft invitation read failed with HTTP {response.status_code}"
+                    )
+                page = response.json()
+                invites.extend(
+                    invite
+                    for invite in map(parse_invite_message, page.get("value", []))
+                    if invite
+                )
+                url = page.get("@odata.nextLink")
+                if url and not url.startswith(f"{GRAPH_URL}/"):
+                    raise ExternalServiceException(
+                        "Microsoft mailbox returned an invalid page URL"
+                    )
+                params = None
+            return invites
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException(
+                "Could not read the Microsoft invitations"
+            ) from exc
+
+
 async def list_calendar_events() -> tuple[
     list[CalendarEvent], set[str], datetime, datetime
 ]:
@@ -297,7 +394,10 @@ async def list_calendar_events() -> tuple[
 
 
 async def _teams_call_keys(client: httpx.AsyncClient, refresh: bool) -> dict:
-    expired = time.monotonic() - _call_signing_keys["fetched_at"] > settings.TEAMS_CALL_BOT_KEYS_TTL_SECONDS
+    expired = (
+        time.monotonic() - _call_signing_keys["fetched_at"]
+        > settings.TEAMS_CALL_BOT_KEYS_TTL_SECONDS
+    )
     if refresh or expired or not _call_signing_keys["keys"]:
         response = await client.get(settings.TEAMS_CALL_BOT_KEYS_URL)
         response.raise_for_status()
@@ -323,15 +423,22 @@ async def verify_teams_call_token(authorization: str | None) -> bool:
             except JWTError:
                 continue
             except (httpx.HTTPError, ValueError) as exc:
-                logger.error(f"Could not load the Teams call signing keys: {type(exc).__name__}")
+                logger.error(
+                    f"Could not load the Teams call signing keys: {type(exc).__name__}"
+                )
                 return False
             tenant = claims.get("tid")
             return not tenant or tenant.lower() == settings.MICROSOFT_TENANT_ID.lower()
     return False
 
 
-def build_teams_join_url(thread_id: str, message_id: str, tenant_id: str, organizer_id: str) -> str:
-    context = quote(json.dumps({"Tid": tenant_id, "Oid": organizer_id}, separators=(",", ":")), safe="")
+def build_teams_join_url(
+    thread_id: str, message_id: str, tenant_id: str, organizer_id: str
+) -> str:
+    context = quote(
+        json.dumps({"Tid": tenant_id, "Oid": organizer_id}, separators=(",", ":")),
+        safe="",
+    )
     return (
         f"https://teams.microsoft.com/l/meetup-join/{quote(thread_id, safe='')}"
         f"/{quote(message_id or '0', safe='')}?context={context}"
@@ -342,7 +449,10 @@ def parse_teams_call_invites(body: dict) -> list[TeamsCallInvite]:
     invites: list[TeamsCallInvite] = []
     for notification in body.get("value") or []:
         call = notification.get("resourceData") or {}
-        if notification.get("changeType") != "created" or call.get("state") != "incoming":
+        if (
+            notification.get("changeType") != "created"
+            or call.get("state") != "incoming"
+        ):
             continue
         call_id = (notification.get("resourceUrl") or "").rstrip("/").rsplit("/", 1)[-1]
         chat = call.get("chatInfo") or {}
@@ -355,13 +465,20 @@ def parse_teams_call_invites(body: dict) -> list[TeamsCallInvite]:
             )
             continue
         if tenant_id.lower() != settings.MICROSOFT_TENANT_ID.lower():
-            logger.warning(f"Teams call {call_id} is for a meeting outside our tenant, ignored")
+            logger.warning(
+                f"Teams call {call_id} is for a meeting outside our tenant, ignored"
+            )
             continue
         inviter = ((call.get("source") or {}).get("identity") or {}).get("user") or {}
         invites.append(
             TeamsCallInvite(
                 call_id=call_id,
-                meeting_url=build_teams_join_url(chat["threadId"], chat.get("messageId") or "0", tenant_id, organizer["id"]),
+                meeting_url=build_teams_join_url(
+                    chat["threadId"],
+                    chat.get("messageId") or "0",
+                    tenant_id,
+                    organizer["id"],
+                ),
                 inviter_id=inviter.get("id"),
             )
         )
@@ -380,7 +497,9 @@ async def reject_teams_call(call_id: str) -> None:
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise ExternalServiceException("Could not decline the Teams call") from exc
     if response.status_code not in (200, 202, 204):
-        raise ExternalServiceException(f"Teams call decline failed with HTTP {response.status_code}")
+        raise ExternalServiceException(
+            f"Teams call decline failed with HTTP {response.status_code}"
+        )
 
 
 async def find_user_email(user_id: str) -> str | None:
@@ -393,8 +512,30 @@ async def find_user_email(user_id: str) -> str | None:
                 headers={"Authorization": f"Bearer {token}"},
             )
             if response.status_code != 200:
-                raise ExternalServiceException(f"Microsoft user read failed with HTTP {response.status_code}")
+                raise ExternalServiceException(
+                    f"Microsoft user read failed with HTTP {response.status_code}"
+                )
             user = response.json()
         except (httpx.HTTPError, KeyError, ValueError) as exc:
             raise ExternalServiceException("Could not read the Microsoft user") from exc
     return user.get("mail") or user.get("userPrincipalName")
+
+
+async def find_user_id(email: str) -> str | None:
+    async with httpx.AsyncClient(timeout=10) as client:
+        try:
+            token = await _graph_token(client)
+            response = await client.get(
+                f"{GRAPH_URL}/users/{quote(email, safe='')}",
+                params={"$select": "id"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if response.status_code == 404:
+                return None
+            if response.status_code != 200:
+                raise ExternalServiceException(
+                    f"Microsoft user read failed with HTTP {response.status_code}"
+                )
+            return response.json().get("id")
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException("Could not read the Microsoft user") from exc

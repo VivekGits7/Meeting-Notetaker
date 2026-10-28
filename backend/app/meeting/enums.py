@@ -28,6 +28,20 @@ class UtteranceSource(str, Enum):
     FINAL = "final"
 
 
+class InviteOutcome(str, Enum):
+    PROCESSING = "processing"
+    LEFT_TO_CALENDAR = "left_to_calendar"
+    BOT_ALREADY_THERE = "bot_already_there"
+    BOT_SENT = "bot_sent"
+    IGNORED_SENDER = "ignored_sender"
+    FAILED = "failed"
+
+
+class MeetingJoinTrigger(str, Enum):
+    ORGANIZER_OR_INVITER = "organizer_or_inviter"
+    ANYONE = "anyone"
+
+
 class MeetingSortBy(str, Enum):
     TITLE = "title"
     STATUS = "status"

@@ -1,5 +1,8 @@
 import asyncio
-from datetime import datetime, timezone
+import time
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Optional
 
 from app.attendee import (
     build_bot_payload,
@@ -15,19 +18,39 @@ from app.error import (
 )
 from app.logger import get_logger
 from app.mail import is_allowed_recipient
-from app.meeting.enums import MeetingStatus
-from app.meeting.model import Meeting
-from app.microsoft import CalendarEvent, find_invitation_sender, list_calendar_events
+from app.meeting.enums import InviteOutcome, MeetingStatus
+from app.meeting.model import Meeting, MeetingInvite, MeetingWatch
+from app.meeting.service import find_meeting_bot, send_bot_now
+from app.meeting.utils import format_join_time, meeting_link_token, teams_organizer_id
+from app.microsoft import (
+    CalendarEvent,
+    InviteMessage,
+    create_meeting_subscription,
+    delete_meeting_subscription,
+    find_invitation_sender,
+    find_user_id,
+    list_calendar_events,
+    list_recent_invites,
+    renew_meeting_subscription,
+)
 
 logger = get_logger(__name__)
 
+SUBSCRIPTION_RETRY_SECONDS = 900
 
-async def _schedule_event(event: CalendarEvent) -> None:
-    if (
+_subscriptions_paused_until = {"at": 0.0}
+
+
+def _is_own_event(event: CalendarEvent) -> bool:
+    return bool(
         event.organizer_email
         and event.organizer_email.lower()
         == str(settings.TEAMS_CALENDAR_MAILBOX).lower()
-    ):
+    )
+
+
+async def _schedule_event(event: CalendarEvent) -> None:
+    if _is_own_event(event):
         return
     if settings.TEAMS_CALENDAR_SKIP_RECURRING and event.is_recurring:
         return
@@ -88,7 +111,9 @@ async def _schedule_event(event: CalendarEvent) -> None:
             await meeting.update_calendar_details(
                 event.title, event.meeting_url, join_at, event.end_at
             )
-            logger.info("Updated bot for Teams calendar event %s", event.event_id)
+            logger.info(
+                f"Meeting {meeting.meeting_id}: bot moved to {format_join_time(join_at)}, the invite changed"
+            )
             return
     if meeting.bot_id is None:
         try:
@@ -97,7 +122,9 @@ async def _schedule_event(event: CalendarEvent) -> None:
             )
         except BotAlreadyAddedException as exc:
             await meeting.mark_status(MeetingStatus.FAILED, exc.detail)
-            logger.info("Teams calendar event %s already has a bot", event.event_id)
+            logger.info(
+                f"Meeting {meeting.meeting_id}: another bot already has this link today, not booked"
+            )
             return
         except ExternalServiceException:
             await meeting.mark_status(
@@ -110,7 +137,9 @@ async def _schedule_event(event: CalendarEvent) -> None:
         )
         if join_at is None:
             await meeting.mark_status(MeetingStatus.JOINING)
-        logger.info("Scheduled bot for Teams calendar event %s", event.event_id)
+        logger.info(
+            f'Meeting {meeting.meeting_id}: bot booked for {format_join_time(join_at)} from the Teams calendar for "{event.title}", minutes to {meeting.recipient_email or "the MOM mailbox"}'
+        )
 
 
 async def sync_teams_calendar() -> None:
@@ -118,6 +147,8 @@ async def sync_teams_calendar() -> None:
     for event in events:
         try:
             await _schedule_event(event)
+            if settings.TEAMS_MEETING_EVENTS_ENABLED and not _is_own_event(event):
+                await _watch_event(event)
         except Exception:
             logger.exception("Could not schedule one Teams calendar event")
     scheduled = await Meeting.list_scheduled_calendar_meetings(window_start, window_end)
@@ -130,19 +161,137 @@ async def sync_teams_calendar() -> None:
                 "Teams calendar invitation was cancelled or removed"
             )
             logger.info(
-                "Removed bot for cancelled Teams calendar event %s",
-                meeting.calendar_event_id,
+                f"Meeting {meeting.meeting_id}: bot removed, the invite was cancelled or MOM was removed"
             )
         except Exception:
             logger.exception("Could not remove a cancelled Teams calendar bot")
 
 
+async def _invite_outcome(
+    invite: InviteMessage, now: datetime
+) -> tuple[InviteOutcome, Optional[uuid.UUID]]:
+    if not is_allowed_recipient(invite.sender_email):
+        return InviteOutcome.IGNORED_SENDER, None
+    if invite.is_rescheduled:
+        return InviteOutcome.LEFT_TO_CALENDAR, None
+    if invite.is_series:
+        # A brand new series is booked by the calendar, only a series the notetaker already knows is a call to join now.
+        token = meeting_link_token(invite.meeting_url)
+        known = await Meeting.list_by_link(token)
+        if not any(meeting_link_token(m.meeting_url) == token for m in known):
+            return InviteOutcome.LEFT_TO_CALENDAR, None
+    elif invite.start_at > now:
+        return InviteOutcome.LEFT_TO_CALENDAR, None
+    existing = await find_meeting_bot(invite.meeting_url)
+    if existing:
+        return InviteOutcome.BOT_ALREADY_THERE, existing.meeting_id
+    meeting = await send_bot_now(
+        invite.title,
+        invite.meeting_url,
+        invite.sender_email,
+        f"invite forwarded by {invite.sender_email}",
+    )
+    if meeting is None:
+        return InviteOutcome.FAILED, None
+    return InviteOutcome.BOT_SENT, meeting.meeting_id
+
+
+async def _handle_invite(invite: InviteMessage) -> None:
+    if invite.sender_email == str(settings.TEAMS_CALENDAR_MAILBOX).lower():
+        return
+    now = datetime.now(timezone.utc)
+    # A meeting on right now that the calendar has not booked yet is left to the next calendar pass.
+    if (
+        not invite.is_series
+        and invite.start_at <= now < invite.end_at
+        and await Meeting.find_by_calendar_event_id(invite.event_id) is None
+    ):
+        return
+    if not await MeetingInvite.claim(invite.message_id, invite.sender_email):
+        return
+    outcome, meeting_id = await _invite_outcome(invite, now)
+    await MeetingInvite.set_outcome(invite.message_id, outcome, meeting_id)
+    logger.info(
+        f"Teams invite for {invite.title} from {invite.sender_email}: {outcome.value}"
+    )
+
+
+async def process_forwarded_invites() -> None:
+    since = datetime.now(timezone.utc) - timedelta(
+        minutes=settings.TEAMS_FORWARD_WINDOW_MINUTES
+    )
+    for invite in await list_recent_invites(since):
+        try:
+            await _handle_invite(invite)
+        except Exception:
+            logger.exception("Could not handle one forwarded Teams invite")
+
+
+async def _watch_event(event: CalendarEvent) -> None:
+    meeting = await Meeting.find_by_calendar_event_id(event.event_id)
+    await MeetingWatch.upsert(
+        meeting_link_token(event.meeting_url),
+        event.meeting_url,
+        event.title,
+        teams_organizer_id(event.meeting_url),
+        meeting.recipient_email if meeting else None,
+    )
+
+
+async def _keep_subscription(watch: MeetingWatch) -> None:
+    if watch.recipient_email and not watch.recipient_user_id:
+        try:
+            user_id = await find_user_id(watch.recipient_email)
+            await watch.set_recipient_user_id(user_id.lower() if user_id else None)
+        except ExternalServiceException as exc:
+            logger.warning(f"Could not look up the inviter of Teams meeting {watch.title}: {exc}")
+    if watch.subscription_id:
+        expires_at = await renew_meeting_subscription(watch.subscription_id)
+        if expires_at:
+            await watch.set_subscription(watch.subscription_id, expires_at)
+            return
+    subscription_id, expires_at = await create_meeting_subscription(watch.meeting_url)
+    await watch.set_subscription(subscription_id, expires_at)
+    logger.info(f"Watching Teams meeting {watch.title} for joins")
+
+
+async def maintain_meeting_watches() -> None:
+    now = datetime.now(timezone.utc)
+    idle_before = now - timedelta(days=settings.TEAMS_MEETING_WATCH_IDLE_DAYS)
+    for watch in await MeetingWatch.list_idle(idle_before):
+        if watch.subscription_id:
+            try:
+                await delete_meeting_subscription(watch.subscription_id)
+            except ExternalServiceException as exc:
+                logger.warning(f"Could not remove the subscription for Teams meeting {watch.title}: {exc}")
+        await watch.delete()
+        logger.info(f"Stopped watching Teams meeting {watch.title}")
+    if time.monotonic() < _subscriptions_paused_until["at"]:
+        return
+    renew_before = now + timedelta(minutes=settings.TEAMS_MEETING_SUBSCRIPTION_RENEW_MINUTES)
+    for watch in await MeetingWatch.list_due(renew_before):
+        try:
+            await _keep_subscription(watch)
+        except ExternalServiceException as exc:
+            _subscriptions_paused_until["at"] = time.monotonic() + SUBSCRIPTION_RETRY_SECONDS
+            logger.error(f"Teams meeting subscriptions paused for 15 minutes: {exc}")
+            return
+
+
+async def _run_step(step, failure: str) -> None:
+    try:
+        await step()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception(failure)
+
+
 async def run_teams_calendar_sync() -> None:
     while True:
-        try:
-            await sync_teams_calendar()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Teams calendar sync failed")
+        await _run_step(sync_teams_calendar, "Teams calendar sync failed")
+        if settings.TEAMS_FORWARD_JOIN_ENABLED:
+            await _run_step(process_forwarded_invites, "Forwarded Teams invite check failed")
+        if settings.TEAMS_MEETING_EVENTS_ENABLED:
+            await _run_step(maintain_meeting_watches, "Teams meeting watch upkeep failed")
         await asyncio.sleep(settings.TEAMS_CALENDAR_POLL_SECONDS)

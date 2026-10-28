@@ -1,17 +1,19 @@
 import asyncio
 import html
+import json
 import re
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Tuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from app.config import settings
 from app.meeting.enums import MeetingPlatform
 from app.mom import MeetingMinutes
 
 TEAMS_HOSTS = ("teams.microsoft.com", "teams.live.com")
+TEAMS_THREAD = re.compile(r"meeting_[A-Za-z0-9_=-]+")
 
 RESYNC = object()
 
@@ -62,6 +64,31 @@ def detect_platform(meeting_url: str) -> Optional[MeetingPlatform]:
     if host in TEAMS_HOSTS or host.endswith(".teams.microsoft.com"):
         return MeetingPlatform.TEAMS
     return None
+
+
+# Teams writes the same meeting link with different encodings, so links are matched on the meeting thread.
+def meeting_link_token(meeting_url: str) -> str:
+    parsed = urlparse(meeting_url)
+    path = unquote(parsed.path)
+    match = TEAMS_THREAD.search(path)
+    if match:
+        return match.group(0)
+    return f"{(parsed.hostname or '').lower()}{path.rstrip('/')}"
+
+
+def teams_organizer_id(meeting_url: str) -> Optional[str]:
+    context = parse_qs(urlparse(meeting_url).query).get("context")
+    if not context:
+        return None
+    try:
+        organizer = json.loads(context[0]).get("Oid")
+    except (ValueError, AttributeError):
+        return None
+    return organizer.lower() if isinstance(organizer, str) and organizer else None
+
+
+def format_join_time(join_at: Optional[datetime]) -> str:
+    return f"{join_at.astimezone(timezone.utc):%d %b %H:%M} UTC" if join_at else "now"
 
 
 def is_valid_uuid(value: Optional[str]) -> bool:

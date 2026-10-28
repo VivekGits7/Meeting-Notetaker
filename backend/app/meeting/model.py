@@ -13,6 +13,7 @@ from app.database import (
 )
 from app.meeting.enums import (
     EmailStatus,
+    InviteOutcome,
     MeetingPlatform,
     MeetingSortBy,
     MeetingStatus,
@@ -197,6 +198,14 @@ class Meeting:
             EmailStatus.PENDING.value,
         )
         return cls(**dict(row)) if row else None
+
+    @classmethod
+    async def list_by_link(cls, link_token: str) -> List["Meeting"]:
+        rows = await execute_query(
+            "SELECT * FROM meetings WHERE strpos(meeting_url, $1) > 0 ORDER BY created_at DESC LIMIT 20",
+            link_token,
+        )
+        return [cls(**dict(row)) for row in rows]
 
     @classmethod
     async def list_scheduled_calendar_meetings(
@@ -516,6 +525,167 @@ class MeetingUtterance:
 
     def to_public_dict(self) -> dict:
         return self.to_dict()
+
+
+class MeetingInvite:
+    @classmethod
+    async def claim(cls, invite_message_id: str, sender_email: Optional[str]) -> bool:
+        row = await execute_command_with_return(
+            # SQL
+            """
+            INSERT INTO meeting_invites (meeting_invite_id, invite_message_id, sender_email, outcome)
+            VALUES ($1, $2, $3, $4)
+            ON CONFLICT (invite_message_id) DO NOTHING
+            RETURNING meeting_invite_id
+            """,
+            uuid.uuid4(),
+            invite_message_id,
+            sender_email,
+            InviteOutcome.PROCESSING.value,
+        )
+        return row is not None
+
+    @classmethod
+    async def set_outcome(
+        cls,
+        invite_message_id: str,
+        outcome: InviteOutcome,
+        meeting_id: Optional[uuid.UUID],
+    ) -> None:
+        await execute_command(
+            "UPDATE meeting_invites SET outcome = $2, meeting_id = $3, updated_at = NOW() WHERE invite_message_id = $1",
+            invite_message_id,
+            outcome.value,
+            meeting_id,
+        )
+
+
+class MeetingWatch:
+    def __init__(self, **kwargs):
+        self.meeting_watch_id = kwargs.get("meeting_watch_id")
+        self.link_token = kwargs.get("link_token")
+        self.meeting_url = kwargs.get("meeting_url")
+        self.title = kwargs.get("title")
+        self.organizer_id = kwargs.get("organizer_id")
+        self.recipient_email = kwargs.get("recipient_email")
+        self.recipient_user_id = kwargs.get("recipient_user_id")
+        self.subscription_id = kwargs.get("subscription_id")
+        self.subscription_expires_at = kwargs.get("subscription_expires_at")
+        self.last_used_at = kwargs.get("last_used_at")
+        self.created_at = kwargs.get("created_at")
+        self.updated_at = kwargs.get("updated_at")
+
+    @classmethod
+    async def upsert(
+        cls,
+        link_token: str,
+        meeting_url: str,
+        title: str,
+        organizer_id: Optional[str],
+        recipient_email: Optional[str],
+    ) -> "MeetingWatch":
+        row = await execute_command_with_return(
+            # SQL
+            """
+            INSERT INTO meeting_watches (
+                meeting_watch_id, link_token, meeting_url, title, organizer_id, recipient_email
+            ) VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT (link_token) DO UPDATE SET
+                meeting_url = EXCLUDED.meeting_url,
+                title = EXCLUDED.title,
+                organizer_id = COALESCE(EXCLUDED.organizer_id, meeting_watches.organizer_id),
+                recipient_user_id = CASE
+                    WHEN EXCLUDED.recipient_email IS NOT NULL
+                     AND EXCLUDED.recipient_email IS DISTINCT FROM meeting_watches.recipient_email
+                    THEN NULL ELSE meeting_watches.recipient_user_id END,
+                recipient_email = COALESCE(EXCLUDED.recipient_email, meeting_watches.recipient_email),
+                last_used_at = NOW(),
+                updated_at = NOW()
+            RETURNING *
+            """,
+            uuid.uuid4(),
+            link_token,
+            meeting_url,
+            title,
+            organizer_id,
+            recipient_email,
+        )
+        return cls(**dict(row))
+
+    @classmethod
+    async def find_by_subscription_id(
+        cls, subscription_id: str
+    ) -> Optional["MeetingWatch"]:
+        row = await execute_query_one(
+            "SELECT * FROM meeting_watches WHERE subscription_id = $1", subscription_id
+        )
+        return cls(**dict(row)) if row else None
+
+    @classmethod
+    async def list_due(cls, renew_before: datetime) -> List["MeetingWatch"]:
+        rows = await execute_query(
+            # SQL
+            """
+            SELECT * FROM meeting_watches
+            WHERE subscription_id IS NULL OR subscription_expires_at < $1
+            ORDER BY last_used_at DESC
+            """,
+            renew_before,
+        )
+        return [cls(**dict(row)) for row in rows]
+
+    @classmethod
+    async def list_idle(cls, used_before: datetime) -> List["MeetingWatch"]:
+        rows = await execute_query(
+            "SELECT * FROM meeting_watches WHERE last_used_at < $1", used_before
+        )
+        return [cls(**dict(row)) for row in rows]
+
+    async def set_subscription(self, subscription_id: str, expires_at: datetime) -> None:
+        await execute_command(
+            # SQL
+            """
+            UPDATE meeting_watches
+            SET subscription_id = $2, subscription_expires_at = $3, updated_at = NOW()
+            WHERE meeting_watch_id = $1
+            """,
+            self.meeting_watch_id,
+            subscription_id,
+            expires_at,
+        )
+        self.subscription_id, self.subscription_expires_at = subscription_id, expires_at
+
+    async def clear_subscription(self) -> None:
+        await execute_command(
+            # SQL
+            """
+            UPDATE meeting_watches
+            SET subscription_id = NULL, subscription_expires_at = NULL, updated_at = NOW()
+            WHERE meeting_watch_id = $1
+            """,
+            self.meeting_watch_id,
+        )
+        self.subscription_id, self.subscription_expires_at = None, None
+
+    async def set_recipient_user_id(self, recipient_user_id: Optional[str]) -> None:
+        await execute_command(
+            "UPDATE meeting_watches SET recipient_user_id = $2, updated_at = NOW() WHERE meeting_watch_id = $1",
+            self.meeting_watch_id,
+            recipient_user_id,
+        )
+        self.recipient_user_id = recipient_user_id
+
+    async def touch(self) -> None:
+        await execute_command(
+            "UPDATE meeting_watches SET last_used_at = NOW(), updated_at = NOW() WHERE meeting_watch_id = $1",
+            self.meeting_watch_id,
+        )
+
+    async def delete(self) -> None:
+        await execute_command(
+            "DELETE FROM meeting_watches WHERE meeting_watch_id = $1",
+            self.meeting_watch_id,
+        )
 
 
 class AttendeeWebhookEvent:

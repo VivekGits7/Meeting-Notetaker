@@ -12,3 +12,4 @@ __pycache__
 *.py[cod]
 database/migrations
 .DS_Store
+certs
