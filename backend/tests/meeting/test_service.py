@@ -26,6 +26,11 @@ MINUTES = MeetingMinutes(
 )
 
 
+@pytest.fixture(autouse=True)
+def fresh_invitee_cache(monkeypatch):
+    monkeypatch.setattr(meeting_service, "_invitee_cache", {})
+
+
 def make_meeting(**overrides) -> Meeting:
     fields = {
         "meeting_id": uuid.uuid4(),
@@ -76,13 +81,15 @@ UTTERANCE_DATA = {
 
 async def test_duplicate_bot_marks_meeting_failed_with_reason(monkeypatch):
     meeting = make_meeting(bot_id=None)
+    monkeypatch.setattr(meeting_service, "find_meeting_bot", AsyncMock(return_value=None))
     monkeypatch.setattr(meeting_service.Meeting, "create", AsyncMock(return_value=meeting))
     monkeypatch.setattr(meeting_service, "create_bot", AsyncMock(side_effect=BotAlreadyAddedException()))
-    data = SimpleNamespace(title=meeting.title, meeting_url=meeting.meeting_url, join_at=None)
 
-    with pytest.raises(BotAlreadyAddedException):
-        await meeting_service.create_meeting(data, "user.one@tcgdigital.com")
+    sent = await meeting_service.send_bot_now(
+        meeting.title, meeting.meeting_url, "user.one@tcgdigital.com", "invite forwarded by user.one@tcgdigital.com"
+    )
 
+    assert sent is None
     meeting.mark_status.assert_awaited_once_with(MeetingStatus.FAILED, BOT_ALREADY_ADDED_MESSAGE)
     meeting.set_bot.assert_not_awaited()
 
@@ -687,3 +694,166 @@ class TestJoinFromTeamsCall:
         assert ">User Two</td>" in html_body
         assert len(attachments) == 1
         meeting.set_email_result.assert_awaited_once_with(EmailStatus.SENT, "user.two@tcgdigital.com")
+
+
+def deletable(**overrides) -> Meeting:
+    meeting = make_meeting(**overrides)
+    meeting.erase = AsyncMock(return_value=True)
+    return meeting
+
+
+@pytest.fixture
+def attendee_delete(monkeypatch):
+    mocks = {"bot": AsyncMock(), "data": AsyncMock(), "resync": MagicMock()}
+    monkeypatch.setattr(meeting_service, "delete_scheduled_bot", mocks["bot"])
+    monkeypatch.setattr(meeting_service, "delete_bot_data", mocks["data"])
+    monkeypatch.setattr(meeting_service.live_transcript_hub, "resync", mocks["resync"])
+    return mocks
+
+
+@pytest.mark.parametrize(
+    "bot_id, bot_state, status, cancels_bot, erases_data",
+    [
+        ("bot_1", "scheduled", MeetingStatus.SCHEDULED.value, True, False),
+        ("bot_1", "ended", MeetingStatus.COMPLETED.value, False, True),
+        ("bot_1", "fatal_error", MeetingStatus.FAILED.value, False, True),
+        ("bot_1", "data_deleted", MeetingStatus.COMPLETED.value, False, False),
+        (None, None, MeetingStatus.FAILED.value, False, False),
+    ],
+)
+async def test_delete_meeting_removes_the_bot_then_the_meeting(
+    monkeypatch, attendee_delete, bot_id, bot_state, status, cancels_bot, erases_data
+):
+    meeting = deletable(bot_id=bot_id, bot_state=bot_state, status=status)
+    monkeypatch.setattr(Meeting, "find_by_id", AsyncMock(return_value=meeting))
+
+    await meeting_service.delete_meeting(str(meeting.meeting_id), "user.one@tcgdigital.com")
+
+    assert attendee_delete["bot"].await_count == int(cancels_bot)
+    assert attendee_delete["data"].await_count == int(erases_data)
+    meeting.erase.assert_awaited_once()
+    attendee_delete["resync"].assert_called_once_with(meeting.meeting_id)
+
+
+@pytest.mark.parametrize(
+    "bot_state, status",
+    [
+        ("staged", MeetingStatus.SCHEDULED.value),
+        ("joined_recording", MeetingStatus.IN_PROGRESS.value),
+        ("leaving", MeetingStatus.IN_PROGRESS.value),
+        ("ended", MeetingStatus.PROCESSING.value),
+    ],
+)
+async def test_delete_meeting_refuses_while_the_bot_is_busy(monkeypatch, attendee_delete, bot_state, status):
+    meeting = deletable(bot_state=bot_state, status=status)
+    monkeypatch.setattr(Meeting, "find_by_id", AsyncMock(return_value=meeting))
+
+    with pytest.raises(ConflictException):
+        await meeting_service.delete_meeting(str(meeting.meeting_id), "user.one@tcgdigital.com")
+
+    attendee_delete["bot"].assert_not_awaited()
+    attendee_delete["data"].assert_not_awaited()
+    meeting.erase.assert_not_awaited()
+
+
+async def test_delete_meeting_keeps_the_meeting_when_attendee_fails(monkeypatch, attendee_delete):
+    meeting = deletable(bot_state="scheduled", status=MeetingStatus.SCHEDULED.value)
+    monkeypatch.setattr(Meeting, "find_by_id", AsyncMock(return_value=meeting))
+    attendee_delete["bot"].side_effect = ExternalServiceException()
+
+    with pytest.raises(ExternalServiceException):
+        await meeting_service.delete_meeting(str(meeting.meeting_id), "user.one@tcgdigital.com")
+
+    meeting.erase.assert_not_awaited()
+
+
+async def test_delete_meeting_refuses_when_minutes_start_meanwhile(monkeypatch, attendee_delete):
+    meeting = deletable(bot_state="ended", status=MeetingStatus.COMPLETED.value)
+    meeting.erase = AsyncMock(return_value=False)
+    monkeypatch.setattr(Meeting, "find_by_id", AsyncMock(return_value=meeting))
+
+    with pytest.raises(ConflictException):
+        await meeting_service.delete_meeting(str(meeting.meeting_id), "user.one@tcgdigital.com")
+
+
+def spoken(*names: str) -> list[MeetingUtterance]:
+    return [
+        MeetingUtterance(
+            meeting_utterance_id=uuid.uuid4(), speaker_name=name, speaker_is_host=False,
+            timestamp_ms=index * 1000, duration_ms=500, text="Hello",
+        )
+        for index, name in enumerate(names)
+    ]
+
+
+@pytest.fixture
+def detail_meeting(monkeypatch):
+    meeting = make_meeting(calendar_event_id="event-1", recipient_email="user.one@tcgdigital.com")
+    monkeypatch.setattr(Meeting, "find_by_id", AsyncMock(return_value=meeting))
+    monkeypatch.setattr(MeetingUtterance, "list_by_meeting", AsyncMock(return_value=spoken("User Three", "User Two")))
+    monkeypatch.setattr(meeting_service, "find_user_name", AsyncMock(return_value="User One"))
+    return meeting
+
+
+async def test_meeting_detail_carries_transcript_minutes_and_participants(monkeypatch, detail_meeting):
+    monkeypatch.setattr(
+        meeting_service,
+        "list_event_attendees",
+        AsyncMock(return_value=[
+            EventAttendee(name="User Two", email="user.two@tcgdigital.com"),
+            EventAttendee(name="MOM", email="MOM@tcgdigital.com"),
+        ]),
+    )
+
+    detail = await meeting_service.get_meeting_detail(str(detail_meeting.meeting_id))
+
+    assert [line.speaker_name for line in detail.utterances] == ["User Three", "User Two"]
+    assert [(p.name, p.email) for p in detail.participants] == [
+        ("User One", "user.one@tcgdigital.com"),
+        ("User Three", None),
+        ("User Two", "user.two@tcgdigital.com"),
+    ]
+
+
+async def test_meeting_detail_still_loads_when_graph_fails(monkeypatch, detail_meeting):
+    detail_meeting.recipient_email = None
+    monkeypatch.setattr(meeting_service, "list_event_attendees", AsyncMock(side_effect=ExternalServiceException()))
+
+    detail = await meeting_service.get_meeting_detail(str(detail_meeting.meeting_id))
+
+    assert [(p.name, p.email) for p in detail.participants] == [("User Three", None), ("User Two", None)]
+
+
+async def test_polling_the_detail_reuses_the_invite_list(monkeypatch, detail_meeting):
+    monkeypatch.setattr(meeting_service.settings, "MEETING_INVITEES_CACHE_SECONDS", 300)
+    graph = AsyncMock(return_value=[EventAttendee(name="User Two", email="user.two@tcgdigital.com")])
+    monkeypatch.setattr(meeting_service, "list_event_attendees", graph)
+
+    for _ in range(3):
+        await meeting_service.get_meeting_detail(str(detail_meeting.meeting_id))
+
+    graph.assert_awaited_once_with("event-1")
+
+
+async def test_minutes_email_always_reads_the_invite_fresh(monkeypatch, detail_meeting):
+    monkeypatch.setattr(meeting_service.settings, "MEETING_INVITEES_CACHE_SECONDS", 300)
+    graph = AsyncMock(return_value=[])
+    monkeypatch.setattr(meeting_service, "list_event_attendees", graph)
+    monkeypatch.setattr(meeting_service, "send_email", AsyncMock())
+
+    await meeting_service.get_meeting_detail(str(detail_meeting.meeting_id))
+    await meeting_service._deliver_minutes(detail_meeting, MINUTES, TRANSCRIPT_LINES)
+
+    assert graph.await_count == 2
+
+
+async def test_expired_invite_list_is_kept_when_graph_fails(monkeypatch, detail_meeting):
+    monkeypatch.setattr(meeting_service.settings, "MEETING_INVITEES_CACHE_SECONDS", 0)
+    graph = AsyncMock(side_effect=[[EventAttendee(name="User Two", email="user.two@tcgdigital.com")], ExternalServiceException()])
+    monkeypatch.setattr(meeting_service, "list_event_attendees", graph)
+
+    await meeting_service.get_meeting_detail(str(detail_meeting.meeting_id))
+    detail = await meeting_service.get_meeting_detail(str(detail_meeting.meeting_id))
+
+    assert graph.await_count == 2
+    assert ("User Two", "user.two@tcgdigital.com") in [(p.name, p.email) for p in detail.participants]

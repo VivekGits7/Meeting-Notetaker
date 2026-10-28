@@ -1,10 +1,10 @@
 import { useState, type FormEvent } from 'react';
-import { ArrowUpRight, CircleAlert, LoaderCircle, LockKeyhole, Mail } from 'lucide-react';
+import { CircleAlert, LoaderCircle, Mail } from 'lucide-react';
 import { Navigate, useLocation } from 'react-router-dom';
 
 import { useAuth } from '@/auth/AuthProvider';
 import { PasswordInput } from '@/auth/PasswordInput';
-import { StudioHeader } from '@/components/StudioHeader';
+import { BackendStatus, Brand, ThemeToggle } from '@/components/AppHeader';
 import { getApiError } from '@/lib/http';
 import './auth.css';
 
@@ -40,39 +40,34 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="site-shell overflow-x-hidden">
+    <div className="auth-shell">
       <a className="skip-link" href="#main">Skip to main content</a>
-      <StudioHeader />
-      <main id="main">
-        <section className="hero-section auth-hero">
-          <div className="hero-inner max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="hero-copy">
-              <div className="section-index"><span className="index-line" /> TEAM ACCESS <span className="index-number">/ 000</span></div>
-              <h1>Welcome<br /><em>back.</em></h1>
-              <p className="hero-subtitle">Sign in with your TCG Digital account to send the notetaker, follow live transcripts, and read the minutes.</p>
-              <div className="hero-art" aria-hidden="true"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="orbit orbit-three" /><div className="art-core"><LockKeyhole size={38} strokeWidth={1.2} /></div><span className="art-label label-one">SECURE</span><span className="art-label label-two">PRIVATE</span><span className="art-label label-three">YOURS</span></div>
-            </div>
-
-            <div className="create-panel auth-panel">
-              <div className="panel-heading"><div><span className="eyebrow">SIGN IN</span><h2>Log in<span className="blue-period">.</span></h2></div><ArrowUpRight size={24} strokeWidth={1.5} /></div>
-              <form onSubmit={handleSubmit} noValidate>
-                {error && <div className="auth-alert error" role="alert"><CircleAlert size={18} /><span>{error}</span></div>}
-                <div className="field">
-                  <label htmlFor="login-email">Work email</label>
-                  <div className="input-icon"><Mail size={18} /><input id="login-email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@tcgdigital.com" autoFocus required /></div>
-                </div>
-                <div className="field">
-                  <label htmlFor="login-password">Password</label>
-                  <PasswordInput id="login-password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password" required />
-                </div>
-                <button className="primary-button" type="submit" disabled={pending}>
-                  {pending ? <><LoaderCircle size={19} className="spin" /> Signing in...</> : <>Sign in <ArrowUpRight size={19} /></>}
-                </button>
-                <p className="form-footnote">No account yet? Ask your admin to create one for you.</p>
-              </form>
-            </div>
+      <header className="auth-header">
+        <Brand />
+        <div className="header-actions">
+          <BackendStatus />
+          <ThemeToggle />
+        </div>
+      </header>
+      <main id="main" className="auth-main">
+        <form className="auth-card" onSubmit={handleSubmit} noValidate>
+          <div className="auth-card-head">
+            <h1>Sign in</h1>
+            <p>Use your TCG Digital account.</p>
           </div>
-        </section>
+          {error && <div className="alert alert-error" role="alert"><CircleAlert size={16} /><span>{error}</span></div>}
+          <div className="field">
+            <label htmlFor="login-email">Email</label>
+            <div className="input"><Mail size={15} /><input id="login-email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@tcgdigital.com" autoFocus required /></div>
+          </div>
+          <div className="field">
+            <label htmlFor="login-password">Password</label>
+            <PasswordInput id="login-password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Your password" required />
+          </div>
+          <button className="btn btn-primary btn-lg auth-submit" type="submit" disabled={pending}>
+            {pending ? <><LoaderCircle size={16} className="spin" /> Signing in</> : 'Sign in'}
+          </button>
+        </form>
       </main>
     </div>
   );

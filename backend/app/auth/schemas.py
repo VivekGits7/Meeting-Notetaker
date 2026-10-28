@@ -193,6 +193,20 @@ class ChangePasswordResponse(_TokenResponse):
     )
 
 
+class MeResponse(BaseResponse):
+    data: UserData = Field(..., description="The logged in user")
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "success": True,
+                "message": "User retrieved successfully",
+                "data": USER_EXAMPLE,
+            }
+        }
+    )
+
+
 class LogoutResponse(BaseResponse):
     model_config = ConfigDict(
         json_schema_extra={

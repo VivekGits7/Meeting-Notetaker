@@ -1,57 +1,81 @@
-import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, ArrowUpRight, CircleAlert, ListFilter, LoaderCircle, RefreshCw, Search } from 'lucide-react';
-import { Link } from 'react-router-dom';
+import { useCallback, useEffect, useState, type CSSProperties } from 'react';
+import { ChevronLeft, ChevronRight, CircleAlert, Inbox, ListFilter, LoaderCircle, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { NavLink, useNavigate, useParams } from 'react-router-dom';
 
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { Select, type SelectOption } from '@/components/Select';
-import { StudioHeader } from '@/components/StudioHeader';
-import { getApiError, listMeetings } from '@/meeting/Meetingapi';
-import { MeetingStatusBadge } from '@/meeting/MeetingStatusBadge';
-import type { Meeting, MeetingFilters, MeetingListResponse, MeetingStatus } from '@/meeting/types';
+import { Toast, type Notice } from '@/components/Toast';
+import { deleteMeeting, getApiError, listMeetings } from '@/meeting/Meetingapi';
+import { MeetingDetail } from '@/meeting/MeetingDetail';
+import { STATUS_LABEL, STATUS_TONE, canDeleteMeeting, deleteMessage, meetingTime, shortWhen } from '@/meeting/labels';
+import type { Meeting, MeetingListResponse, MeetingStatus } from '@/meeting/types';
 import './pages.css';
 
-const PAGE_SIZE = 12;
-type SortOrder = NonNullable<MeetingFilters['sort_order']>;
-
+const PAGE_SIZE = 25;
+const REFRESH_MS = 15000;
+const STATUSES: MeetingStatus[] = ['scheduled', 'joining', 'in_progress', 'processing', 'completed', 'failed'];
 const STATUS_OPTIONS: SelectOption<MeetingStatus | ''>[] = [
-  { value: '', label: 'All statuses' },
-  { value: 'scheduled', label: 'Scheduled' },
-  { value: 'joining', label: 'Joining' },
-  { value: 'in_progress', label: 'In progress' },
-  { value: 'processing', label: 'Processing' },
-  { value: 'completed', label: 'Completed' },
-  { value: 'failed', label: 'Failed' },
-];
-const PLATFORM_OPTIONS: SelectOption<Meeting['platform'] | ''>[] = [
-  { value: '', label: 'All platforms' },
-  { value: 'google_meet', label: 'Google Meet' },
-  { value: 'teams', label: 'Microsoft Teams' },
-];
-const SORT_OPTIONS: SelectOption<SortOrder>[] = [
-  { value: 'latest', label: 'Latest first' },
-  { value: 'oldest', label: 'Oldest first' },
-  { value: 'a_to_z', label: 'Title A–Z' },
-  { value: 'z_to_a', label: 'Title Z–A' },
+  { value: '', label: 'All meetings' },
+  ...STATUSES.map((value) => ({ value, label: STATUS_LABEL[value] })),
 ];
 
-function formatDate(value: string) {
-  return new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value));
+interface MeetingListItemProps {
+  meeting: Meeting;
+  index: number;
+  onDelete?: (meeting: Meeting) => void;
+}
+
+function MeetingListItem({ meeting, index, onDelete }: MeetingListItemProps) {
+  const deletable = canDeleteMeeting(meeting);
+  return (
+    <li className={onDelete ? 'meeting-item with-delete' : 'meeting-item'} style={{ '--i': index } as CSSProperties}>
+      <NavLink to={`/meetings/${meeting.meeting_id}`} className="meeting-link">
+        <span className={`dot ${STATUS_TONE[meeting.status]}`} aria-hidden="true" />
+        <span className="meeting-link-body">
+          <span className="meeting-link-top">
+            <strong>{meeting.title}</strong>
+            <time dateTime={meetingTime(meeting)}>{shortWhen(meetingTime(meeting))}</time>
+          </span>
+          <span className="meeting-link-sub">
+            <span>{STATUS_LABEL[meeting.status]}</span>
+            <span aria-hidden="true">·</span>
+            <span className="meeting-link-email">{meeting.email_sent_to || meeting.recipient_email || 'Notetaker mailbox'}</span>
+          </span>
+        </span>
+      </NavLink>
+      {onDelete && (
+        <button
+          type="button"
+          className="icon-btn row-delete"
+          onClick={() => { if (deletable) onDelete(meeting); }}
+          aria-disabled={!deletable}
+          aria-label={deletable ? `Delete ${meeting.title}` : `${meeting.title} cannot be deleted while the bot is busy`}
+          title={deletable ? 'Delete meeting and bot' : 'Make the bot leave first, then delete'}
+        >
+          <Trash2 size={15} />
+        </button>
+      )}
+    </li>
+  );
 }
 
 export default function MeetingsPage() {
+  const { meetingId } = useParams();
+  const navigate = useNavigate();
   const [query, setQuery] = useState('');
   const [search, setSearch] = useState('');
   const [status, setStatus] = useState<MeetingStatus | ''>('');
-  const [platform, setPlatform] = useState<Meeting['platform'] | ''>('');
-  const [sortOrder, setSortOrder] = useState<SortOrder>('latest');
   const [offset, setOffset] = useState(0);
   const [page, setPage] = useState<MeetingListResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [refreshToken, setRefreshToken] = useState(0);
+  const [notice, setNotice] = useState<Notice>(null);
+  const [toDelete, setToDelete] = useState<Meeting | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => { setSearch(query.trim()); setOffset(0); }, 350);
+    const timer = window.setTimeout(() => { setSearch(query.trim()); setOffset(0); }, 300);
     return () => window.clearTimeout(timer);
   }, [query]);
 
@@ -59,22 +83,20 @@ export default function MeetingsPage() {
     let active = true;
     let inFlight = false;
     const controller = new AbortController();
-    const filters: MeetingFilters = {
-      search: search || undefined,
-      status: status || undefined,
-      platform: platform || undefined,
-      sort_by: 'title',
-      sort_order: sortOrder,
-      limit: PAGE_SIZE,
-      offset,
-    };
     const load = async (showLoading: boolean) => {
       if (inFlight) return;
       inFlight = true;
       if (showLoading) setLoading(true);
       try {
-        const result = await listMeetings(filters, controller.signal);
-        if (active) { setPage(result); setError(''); setLastUpdated(new Date()); }
+        const result = await listMeetings({
+          search: search || undefined,
+          status: status || undefined,
+          sort_by: 'created_at',
+          sort_order: 'latest',
+          limit: PAGE_SIZE,
+          offset,
+        }, controller.signal);
+        if (active) { setPage(result); setError(''); }
       } catch (requestError) {
         if (active) setError(getApiError(requestError));
       } finally {
@@ -85,40 +107,105 @@ export default function MeetingsPage() {
     void load(true);
     const timer = window.setInterval(() => {
       if (document.visibilityState === 'visible') void load(false);
-    }, 15000);
+    }, REFRESH_MS);
     return () => { active = false; controller.abort(); window.clearInterval(timer); };
-  }, [search, status, platform, sortOrder, offset, refreshToken]);
+  }, [search, status, offset, refreshToken]);
 
-  const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
-  const pageCount = page ? Math.max(1, Math.ceil(page.total / PAGE_SIZE)) : 1;
+  const handleChange = useCallback((updated: Meeting) => {
+    setPage((current) => current && {
+      ...current,
+      data: current.data.map((item) => (item.meeting_id === updated.meeting_id ? { ...item, ...updated } : item)),
+    });
+  }, []);
+
+  const handleDeleted = useCallback((deletedId: string, title: string) => {
+    setPage((current) => current && {
+      ...current,
+      total: Math.max(0, current.total - 1),
+      data: current.data.filter((item) => item.meeting_id !== deletedId),
+    });
+    setNotice({ kind: 'success', text: `"${title}" was deleted.` });
+    if (deletedId === meetingId) navigate('/meetings', { replace: true });
+  }, [meetingId, navigate]);
+
+  async function confirmDelete() {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      await deleteMeeting(toDelete.meeting_id);
+      handleDeleted(toDelete.meeting_id, toDelete.title);
+    } catch (requestError) {
+      setNotice({ kind: 'error', text: getApiError(requestError) });
+    } finally {
+      setDeleting(false);
+      setToDelete(null);
+    }
+  }
+
+  const closeDelete = useCallback(() => setToDelete(null), []);
+
+  const clearNotice = useCallback(() => setNotice(null), []);
+  const total = page?.total ?? 0;
+  const filtered = Boolean(search || status);
 
   return (
-    <div className="site-shell overflow-x-hidden">
-      <a className="skip-link" href="#main">Skip to main content</a>
-      <StudioHeader />
-      <main id="main">
-        <section className="collection-hero">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="section-index"><span className="index-line" /> THE ARCHIVE <span className="index-number">/ 002</span></div>
-            <div className="collection-hero-row"><div><h1>All your<br /><em>conversations.</em></h1><p>Every bot session, live transcript, and finished MOM in one place.</p></div><Link className="collection-cta" to="/">New meeting <ArrowUpRight size={19} /></Link></div>
+    <main id="main" className="workspace" data-selected={Boolean(meetingId)}>
+      <aside className="list-pane" aria-label="Meetings">
+        <div className="list-head">
+          <div className="list-title">
+            <h1>Meetings</h1>
+            <span className="count">{page ? total : ''}</span>
+            <button type="button" className="icon-btn" onClick={() => setRefreshToken((token) => token + 1)} disabled={loading} aria-label="Refresh meetings" title="Refresh">
+              <RefreshCw size={15} className={loading ? 'spin' : ''} />
+            </button>
           </div>
-        </section>
-
-        <section className="collection-body">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-            <div className="collection-toolbar"><div><span className="eyebrow">MEETING LIBRARY</span><h2>{page ? `${page.total} meeting${page.total === 1 ? '' : 's'}` : 'Meetings'}</h2></div><div className="refresh-meta"><span>{lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : 'Refreshes every 15 seconds'}</span><button type="button" onClick={() => setRefreshToken((token) => token + 1)} disabled={loading} aria-label="Refresh meetings"><RefreshCw size={18} className={loading ? 'spin' : ''} /></button></div></div>
-            <div className="filter-bar"><div className="filter-search"><Search size={19} /><label className="sr-only" htmlFor="meeting-search">Search meetings</label><input id="meeting-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title or recipient..." maxLength={100} /></div><Select className="filter-select" label="Status" icon={<ListFilter size={17} />} value={status} options={STATUS_OPTIONS} onChange={(next) => { setStatus(next); setOffset(0); }} /><Select className="filter-select" label="Platform" value={platform} options={PLATFORM_OPTIONS} onChange={(next) => { setPlatform(next); setOffset(0); }} /><Select className="filter-select" label="Sort order" value={sortOrder} options={SORT_OPTIONS} onChange={(next) => { setSortOrder(next); setOffset(0); }} /></div>
-
-            {error && !page ? <div className="library-empty error-empty"><CircleAlert size={28} /><h3>Could not load meetings.</h3><p>{error}</p><button className="secondary-button" type="button" onClick={() => setRefreshToken((token) => token + 1)}>Try again <ArrowRight size={18} /></button></div> : loading && !page ? <div className="library-empty"><LoaderCircle size={30} className="spin" /><h3>Loading meetings...</h3></div> : <>
-              {error && <div className="inline-error" role="alert"><CircleAlert size={18} />{error}</div>}
-              <div className="meeting-list-heading"><span>MEETING</span><span>CREATED</span><span>STATUS</span><span>EMAIL</span><span /></div>
-              {page?.data.length ? <div className="meeting-list">{page.data.map((meeting, index) => <Link className="meeting-row" to={`/meetings/${meeting.meeting_id}`} key={meeting.meeting_id}><div className="meeting-row-title"><span className="row-index">{String(offset + index + 1).padStart(2, '0')}</span><div><strong>{meeting.title}</strong><small>{meeting.platform === 'google_meet' ? 'Google Meet' : 'Microsoft Teams'} <span>·</span> {meeting.recipient_email || 'No verified recipient'}</small></div></div><span className="row-date">{formatDate(meeting.created_at)}</span><MeetingStatusBadge status={meeting.status} /><span className="row-email">{meeting.email_status.replace(/_/g, ' ')}</span><ArrowUpRight size={20} className="row-arrow" /></Link>)}</div> : <div className="library-empty"><span className="eyebrow">NO RESULTS</span><h3>No meetings found.</h3><p>{search || status || platform ? 'Try clearing the search or filters.' : 'Create your first meeting to see it here.'}</p><Link to="/">Create a meeting <ArrowUpRight size={17} /></Link></div>}
-              {page && page.total > 0 && <div className="pagination"><span>Showing {offset + 1}–{Math.min(offset + PAGE_SIZE, page.total)} of {page.total}</span><div><button type="button" onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))} disabled={offset === 0 || loading}><ArrowLeft size={18} /> Previous</button><span>Page {pageNumber} / {pageCount}</span><button type="button" onClick={() => setOffset(offset + PAGE_SIZE)} disabled={offset + PAGE_SIZE >= page.total || loading}>Next <ArrowRight size={18} /></button></div></div>}
-            </>}
+          <div className="input">
+            <Search size={15} />
+            <label className="sr-only" htmlFor="meeting-search">Search meetings</label>
+            <input id="meeting-search" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search title or email" maxLength={100} />
           </div>
-        </section>
-      </main>
-      <footer className="site-footer"><div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8"><span>MEETING / NOTE TAKER</span><p>Meetings, made useful.</p><Link to="/">New meeting <ArrowUpRight size={16} /></Link></div></footer>
-    </div>
+          <Select className="list-filter" label="Filter by status" icon={<ListFilter size={15} />} value={status} options={STATUS_OPTIONS} onChange={(next) => { setStatus(next); setOffset(0); }} />
+        </div>
+
+        <div className="list-scroll">
+          {error && !page ? (
+            <div className="list-state"><CircleAlert size={20} /><p>{error}</p><button type="button" className="btn" onClick={() => setRefreshToken((token) => token + 1)}>Try again</button></div>
+          ) : !page ? (
+            <div className="list-state"><LoaderCircle size={20} className="spin" /><p>Loading meetings</p></div>
+          ) : page.data.length ? (
+            <ul className="meeting-list">{page.data.map((meeting, index) => <MeetingListItem key={meeting.meeting_id} meeting={meeting} index={index} onDelete={setToDelete} />)}</ul>
+          ) : (
+            <div className="list-state"><Inbox size={20} /><p>{filtered ? 'No meetings match these filters.' : 'No meetings yet. Invite the notetaker to a Teams meeting and it shows up here.'}</p></div>
+          )}
+          {error && page && <p className="list-error" role="alert"><CircleAlert size={14} /> {error}</p>}
+        </div>
+
+        {page && total > PAGE_SIZE && (
+          <div className="list-foot">
+            <span>{offset + 1}–{Math.min(offset + PAGE_SIZE, total)} of {total}</span>
+            <div>
+              <button type="button" className="icon-btn" onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))} disabled={offset === 0 || loading} aria-label="Previous page"><ChevronLeft size={16} /></button>
+              <button type="button" className="icon-btn" onClick={() => setOffset(offset + PAGE_SIZE)} disabled={offset + PAGE_SIZE >= total || loading} aria-label="Next page"><ChevronRight size={16} /></button>
+            </div>
+          </div>
+        )}
+      </aside>
+
+      <section className="detail-pane" aria-label="Meeting details">
+        {meetingId ? (
+          <MeetingDetail key={meetingId} meetingId={meetingId} onChange={handleChange} onDeleted={handleDeleted} onNotice={setNotice} />
+        ) : (
+          <div className="detail-empty fade-in">
+            <div className="detail-empty-icon"><Inbox size={22} strokeWidth={1.6} /></div>
+            <h2>Pick a meeting</h2>
+            <p>Its live transcript, minutes and people show up here.</p>
+          </div>
+        )}
+      </section>
+      <Toast notice={notice} onClose={clearNotice} />
+      {toDelete && (
+        <ConfirmDialog title={`Delete "${toDelete.title}"?`} message={deleteMessage(toDelete)} confirmLabel="Delete meeting" danger pending={deleting} onConfirm={() => void confirmDelete()} onCancel={closeDelete} />
+      )}
+    </main>
   );
 }

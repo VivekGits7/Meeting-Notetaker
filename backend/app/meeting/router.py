@@ -10,6 +10,7 @@ from fastapi import (
     HTTPException,
     Query,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
     status,
@@ -17,6 +18,7 @@ from fastapi import (
 from fastapi.responses import PlainTextResponse
 
 from app.attendee import AttendeeWebhookEnvelope, verify_attendee_signature
+from app.auth import get_current_user
 from app.auth.model import User
 from app.common import (
     COMMON_ERROR_RESPONSES,
@@ -39,11 +41,9 @@ from app.error import (
 )
 from app.limiter import limiter
 from app.logger import get_logger
-from app.mail import is_allowed_recipient
+from app.meeting.calendar import accept_calendar_notification
 from app.meeting.enums import MeetingPlatform, MeetingSortBy, MeetingStatus
 from app.meeting.schemas import (
-    CreateMeetingRequest,
-    CreateMeetingResponse,
     MeetingActionResponse,
     MeetingDetailResponse,
     MeetingListResponse,
@@ -52,7 +52,7 @@ from app.meeting.schemas import (
     WSSnapshotMessage,
 )
 from app.meeting.service import (
-    create_meeting,
+    delete_meeting,
     get_live_snapshot,
     get_meeting_detail,
     handle_attendee_webhook,
@@ -162,76 +162,10 @@ async def list_meetings_endpoint(
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@meeting_router.post(
-    "",
-    response_model=CreateMeetingResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Send the notetaker bot to a meeting",
-    responses={
-        **COMMON_ERROR_RESPONSES,
-        201: {
-            "model": CreateMeetingResponse,
-            "description": "Meeting saved and bot created",
-        },
-        400: {"model": BadRequestResponse, "description": "Invalid input"},
-        409: {
-            "model": ConflictResponse,
-            "description": "The notetaker is already added to this meeting for that day",
-        },
-        502: {
-            "model": BadGatewayResponse,
-            "description": "Attendee refused or could not be reached",
-        },
-    },
-)
-@limiter.limit("20/minute")
-async def create_meeting_endpoint(
-    request: Request,
-    data: CreateMeetingRequest,
-    actor: Optional[User] = Depends(require_user_or_api_key),
-) -> CreateMeetingResponse:
-    """
-    Save a meeting and send the notetaker bot to it.
-
-    - **meeting_url**: required, a Google Meet or Microsoft Teams link
-    - **title**: required, 2 to 255 chars, used in the minutes email subject
-    - **recipient_email**: required for API key callers, must be on an allowed domain; signed-in users receive their own minutes
-    - **join_at**: optional, ISO 8601 with timezone, the bot joins at this time, empty means join now
-    - needs a logged in Bearer token or the **X-API-Key** header
-    - one bot per meeting link per day, a second request for the same link and day returns 409
-    - the bot posts a short hello in the meeting chat after it joins
-    - the bot leaves on its own 30 seconds after everyone else leaves
-    """
-    try:
-        if (
-            actor is not None
-            and data.recipient_email
-            and data.recipient_email.lower() != actor.email.lower()
-        ):
-            raise BadRequestException(
-                "Minutes can only be sent to the user who created the meeting"
-            )
-        recipient = actor.email if actor is not None else data.recipient_email
-        if not is_allowed_recipient(recipient):
-            raise BadRequestException("A recipient on an allowed domain is required")
-        meeting = await create_meeting(data, recipient)
-        message = (
-            "Bot scheduled for the meeting"
-            if data.join_at
-            else "Bot is on its way to the meeting"
-        )
-        return CreateMeetingResponse(success=True, message=message, data=meeting)
-    except (HTTPException, AppException):
-        raise
-    except Exception as e:
-        logger.error(f"Create meeting error: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
-
-
 @meeting_router.get(
     "/{meeting_id}",
     response_model=MeetingDetailResponse,
-    summary="Get a meeting with transcript and minutes",
+    summary="Get a meeting with transcript, minutes and participants",
     responses={
         **COMMON_ERROR_RESPONSES,
         200: {"model": MeetingDetailResponse, "description": "Meeting found"},
@@ -244,11 +178,13 @@ async def get_meeting_endpoint(
     request: Request, meeting_id: str
 ) -> MeetingDetailResponse:
     """
-    Get one meeting with its speaker named transcript and minutes.
+    Get everything about one meeting in a single call, its details, transcript, minutes and participants.
 
     - **meeting_id**: the meeting UUID, passed in the path
     - transcript lines fill in live while the meeting runs
     - minutes stay empty until status is completed
+    - participants are everyone on the Teams invite plus anyone who spoke, the same list the minutes email shows
+    - the invite list is reused for MEETING_INVITEES_CACHE_SECONDS, so polling does not call Microsoft every time
     - needs a logged in Bearer token or the **X-API-Key** header
     """
     try:
@@ -261,6 +197,51 @@ async def get_meeting_endpoint(
         raise
     except Exception as e:
         logger.error(f"Get meeting error: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@meeting_router.delete(
+    "/{meeting_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Delete a meeting and its bot",
+    responses={
+        **COMMON_ERROR_RESPONSES,
+        204: {"description": "Meeting deleted, no response body"},
+        400: {"model": BadRequestResponse, "description": "Malformed meeting_id"},
+        404: {"model": NotFoundResponse, "description": "Meeting not found"},
+        409: {
+            "model": ConflictResponse,
+            "description": "The bot is in the meeting or the minutes are being written",
+        },
+        502: {
+            "model": BadGatewayResponse,
+            "description": "Attendee refused or could not be reached",
+        },
+    },
+)
+@limiter.limit("10/minute")
+async def delete_meeting_endpoint(
+    request: Request, meeting_id: str, user: User = Depends(get_current_user)
+) -> Response:
+    """
+    Delete a meeting with its bot, transcript and minutes.
+
+    - **meeting_id**: the meeting UUID, passed in the path
+    - a scheduled bot is deleted in Attendee, a finished bot has its recording, transcript and participants erased there
+    - a meeting from a forwarded invite or a Teams call is removed from the database completely
+    - a Teams calendar meeting is wiped and keeps only its calendar event id, so the calendar never books it again
+    - returns 409 while the bot is joining or in the call, make it leave first
+    - returns 409 while the minutes are being written
+    - any logged in user can call this with their Bearer token, the X-API-Key header alone is not enough
+    """
+    try:
+        validate_uuid((meeting_id, "meeting_id"))
+        await delete_meeting(meeting_id, user.email)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except (HTTPException, AppException):
+        raise
+    except Exception as e:
+        logger.error(f"Delete meeting error: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 
@@ -438,6 +419,61 @@ async def teams_call_webhook_endpoint(
         raise
     except Exception as e:
         logger.error(f"Teams call webhook error: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@webhook_router.post(
+    "/teams-calendar",
+    response_model=BaseResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Receive notetaker mailbox changes",
+    responses={
+        **COMMON_ERROR_RESPONSES,
+        200: {
+            "content": {"text/plain": {"example": "Validation token from Microsoft"}},
+            "description": "Validation token echoed back when Microsoft checks the URL",
+        },
+        202: {"model": BaseResponse, "description": "Notification accepted"},
+        400: {"model": BadRequestResponse, "description": "Body is not a valid notification"},
+        404: {"model": NotFoundResponse, "description": "Calendar push is turned off"},
+    },
+)
+@limiter.limit(settings.WEBHOOK_RATE_LIMIT)
+async def teams_calendar_webhook_endpoint(
+    request: Request,
+    validation_token: Optional[str] = Query(
+        None,
+        alias="validationToken",
+        max_length=4096,
+        description="Sent by Microsoft once when a subscription is created",
+    ),
+) -> BaseResponse | PlainTextResponse:
+    """
+    Check the Teams calendar right away when the notetaker mailbox gets a new invite or a meeting changes.
+
+    - called by Microsoft Graph, not by the frontend
+    - **validationToken**: optional query param, echoed back as plain text to confirm the URL
+    - only notifications carrying our client state wake the calendar check
+    - returns 404 while TEAMS_CALENDAR_PUSH_ENABLED is off
+    """
+    try:
+        if not settings.TEAMS_CALENDAR_PUSH_ENABLED:
+            raise NotFoundException("Calendar push is turned off")
+        if validation_token is not None:
+            return PlainTextResponse(validation_token, status_code=status.HTTP_200_OK)
+        try:
+            body = await request.json()
+        except ValueError:
+            raise BadRequestException("Notification body must be valid JSON")
+        if not isinstance(body, dict):
+            raise BadRequestException("Notification body must be a JSON object")
+        if not accept_calendar_notification(body):
+            logger.warning("Calendar change notification with a wrong client state, ignored")
+        return BaseResponse(success=True, message="Notification received")
+    except (HTTPException, AppException):
+        raise
+    except Exception as e:
+        logger.error(f"Teams calendar webhook error: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

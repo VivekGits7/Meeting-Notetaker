@@ -1,12 +1,6 @@
 export type MeetingStatus = 'scheduled' | 'joining' | 'in_progress' | 'processing' | 'completed' | 'failed';
 export type EmailStatus = 'pending' | 'sent' | 'sent_to_fallback' | 'failed' | 'skipped';
 
-export interface CreateMeetingInput {
-  meeting_url: string;
-  title: string;
-  join_at: string | null;
-}
-
 export interface Meeting {
   meeting_id: string;
   title: string;
@@ -14,6 +8,7 @@ export interface Meeting {
   platform: 'google_meet' | 'teams';
   bot_id: string | null;
   bot_state: string | null;
+  bot_state_changed_at?: string | null;
   status: MeetingStatus;
   recipient_email: string | null;
   join_at: string | null;
@@ -22,6 +17,7 @@ export interface Meeting {
   email_status: EmailStatus;
   email_sent_to: string | null;
   error_message: string | null;
+  ended_at?: string | null;
   created_at: string;
 }
 
@@ -40,9 +36,15 @@ export interface Minutes {
   open_questions: string[];
 }
 
+export interface Participant {
+  name: string | null;
+  email: string | null;
+}
+
 export interface MeetingDetail extends Meeting {
   utterances: Utterance[];
   minutes: Minutes | null;
+  participants: Participant[];
 }
 
 export type LiveMessage =

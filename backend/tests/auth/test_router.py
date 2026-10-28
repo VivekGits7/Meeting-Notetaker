@@ -144,3 +144,19 @@ async def test_change_password_rejects_mismatched_passwords(client, logged_in):
 
     assert response.status_code == 400
     assert "do not match" in response.json()["error"]["message"]
+
+
+async def test_me_returns_the_logged_in_user(client, logged_in):
+    _, headers = logged_in
+
+    response = await client.get("/api/auth/me", headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["email"] == "tcg@tcgdigital.com"
+    assert "is_admin" not in response.json()["data"]
+
+
+async def test_me_requires_a_login(client):
+    response = await client.get("/api/auth/me")
+
+    assert response.status_code == 401

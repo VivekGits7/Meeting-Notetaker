@@ -13,6 +13,7 @@ class MeetingStatus(str, Enum):
     PROCESSING = "processing"
     COMPLETED = "completed"
     FAILED = "failed"
+    DELETED = "deleted"
 
 
 class EmailStatus(str, Enum):

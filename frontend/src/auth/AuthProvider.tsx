@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 
-import { changePassword, login, logout } from '@/auth/Authapi';
+import { changePassword, getMe, login, logout } from '@/auth/Authapi';
 import { clearSession, getSession, saveSession, subscribeSession } from '@/auth/session';
 import type { AuthUser, ChangePasswordInput } from '@/auth/types';
 
@@ -23,6 +23,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState(getSession);
 
   useEffect(() => subscribeSession(setSession), []);
+
+  // The stored user is refreshed on load and when the tab is opened again, which also signs out a session that ended elsewhere.
+  const accessToken = session?.accessToken;
+  useEffect(() => {
+    if (!accessToken) return;
+    const controller = new AbortController();
+    const refresh = () => {
+      if (document.visibilityState !== 'visible') return;
+      getMe(controller.signal)
+        .then((user) => {
+          const latest = getSession();
+          if (latest?.accessToken === accessToken) saveSession({ ...latest, user });
+        })
+        .catch(() => undefined);
+    };
+    refresh();
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      controller.abort();
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [accessToken]);
 
   useEffect(() => {
     if (!session) return;

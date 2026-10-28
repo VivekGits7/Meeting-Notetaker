@@ -57,6 +57,14 @@ class TeamsCallInvite:
 
 
 @dataclass(frozen=True)
+class GraphSubscription:
+    subscription_id: str
+    resource: str
+    notification_url: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True)
 class InviteMessage:
     message_id: str
     sender_email: str | None
@@ -89,6 +97,126 @@ async def _graph_token(client: httpx.AsyncClient) -> str:
             f"Microsoft sign-in failed with HTTP {auth.status_code}"
         )
     return auth.json()["access_token"]
+
+
+def _graph_error(response: httpx.Response) -> str:
+    try:
+        error = response.json().get("error", {})
+    except ValueError:
+        return f"HTTP {response.status_code}"
+    return f"HTTP {response.status_code} {error.get('code', '')} {error.get('message', '')[:200]}".strip()
+
+
+def _subscription(data: dict) -> GraphSubscription:
+    return GraphSubscription(
+        subscription_id=data["id"],
+        resource=data.get("resource") or "",
+        notification_url=data.get("notificationUrl") or "",
+        expires_at=_utc_date({"dateTime": data["expirationDateTime"]}),
+    )
+
+
+async def list_subscriptions() -> list[GraphSubscription]:
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            token = await _graph_token(client)
+            url = f"{GRAPH_URL}/subscriptions"
+            subscriptions: list[GraphSubscription] = []
+            while url:
+                response = await client.get(
+                    url, headers={"Authorization": f"Bearer {token}"}
+                )
+                if response.status_code != 200:
+                    raise ExternalServiceException(
+                        f"Microsoft subscription list failed with {_graph_error(response)}"
+                    )
+                page = response.json()
+                subscriptions.extend(map(_subscription, page.get("value", [])))
+                url = page.get("@odata.nextLink")
+                if url and not url.startswith(f"{GRAPH_URL}/"):
+                    raise ExternalServiceException(
+                        "Microsoft subscriptions returned an invalid page URL"
+                    )
+            return subscriptions
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException(
+                "Could not list the Microsoft subscriptions"
+            ) from exc
+
+
+async def create_subscription(
+    resource: str,
+    change_type: str,
+    notification_url: str,
+    client_state: str,
+    expires_at: datetime,
+) -> GraphSubscription:
+    body = {
+        "changeType": change_type,
+        "notificationUrl": notification_url,
+        "resource": resource,
+        "expirationDateTime": expires_at.isoformat(),
+        "clientState": client_state,
+    }
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            token = await _graph_token(client)
+            response = await client.post(
+                f"{GRAPH_URL}/subscriptions",
+                json=body,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if response.status_code != 201:
+                raise ExternalServiceException(
+                    f"Microsoft subscription failed with {_graph_error(response)}"
+                )
+            return _subscription(response.json())
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException(
+                "Could not create the Microsoft subscription"
+            ) from exc
+
+
+async def renew_subscription(
+    subscription_id: str, expires_at: datetime
+) -> GraphSubscription | None:
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            token = await _graph_token(client)
+            response = await client.patch(
+                f"{GRAPH_URL}/subscriptions/{quote(subscription_id, safe='')}",
+                json={"expirationDateTime": expires_at.isoformat()},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            if response.status_code == 404:
+                return None
+            if response.status_code != 200:
+                raise ExternalServiceException(
+                    f"Microsoft subscription renewal failed with {_graph_error(response)}"
+                )
+            return _subscription(response.json())
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException(
+                "Could not renew the Microsoft subscription"
+            ) from exc
+
+
+async def delete_subscription(subscription_id: str) -> None:
+    async with httpx.AsyncClient(timeout=30) as client:
+        try:
+            token = await _graph_token(client)
+            response = await client.delete(
+                f"{GRAPH_URL}/subscriptions/{quote(subscription_id, safe='')}",
+                headers={"Authorization": f"Bearer {token}"},
+            )
+        except (httpx.HTTPError, KeyError, ValueError) as exc:
+            raise ExternalServiceException(
+                "Could not remove the Microsoft subscription"
+            ) from exc
+    if response.status_code not in (204, 404):
+        raise ExternalServiceException(
+            f"Microsoft subscription removal failed with {_graph_error(response)}"
+        )
 
 
 async def send_email_from_mailbox(

@@ -160,6 +160,35 @@ class Settings(BaseSettings):
     TEAMS_INVITE_LOOKBACK_DAYS: int = Field(
         default=90, ge=1, description="Days to search for the invitation sender"
     )
+    TEAMS_CALENDAR_JOIN_NOW_SECONDS: int = Field(
+        default=120, ge=0, le=600, description="Meetings starting sooner than this get a bot right away instead of a booked one"
+    )
+    MEETING_INVITEES_CACHE_SECONDS: int = Field(
+        default=300, ge=0, le=3600, description="How long meeting details reuse the invite attendee list"
+    )
+
+    # TEAMS CALENDAR PUSH
+    TEAMS_CALENDAR_PUSH_ENABLED: bool = Field(
+        default=False, description="Let Microsoft wake the calendar check as soon as the mailbox changes"
+    )
+    TEAMS_CALENDAR_PUSH_URL: str = Field(
+        default="", description="Public HTTPS URL of the calendar change webhook"
+    )
+    TEAMS_CALENDAR_PUSH_CLIENT_STATE: str = Field(
+        default="", max_length=128, description="Shared secret Microsoft sends back with every calendar change"
+    )
+    TEAMS_CALENDAR_PUSH_MINUTES: int = Field(
+        default=10000, ge=60, le=10080, description="Lifetime of each calendar change subscription"
+    )
+    TEAMS_CALENDAR_PUSH_RENEW_MINUTES: int = Field(
+        default=1440, ge=30, description="Renew a calendar subscription when this little time is left"
+    )
+    TEAMS_CALENDAR_PUSH_CHECK_MINUTES: int = Field(
+        default=10, ge=1, description="How often the calendar subscriptions are checked"
+    )
+    TEAMS_CALENDAR_PUSH_SETTLE_SECONDS: float = Field(
+        default=2, ge=0, le=30, description="Pause after a change so Outlook finishes writing the meeting"
+    )
 
     # TEAMS CALL INVITES
     TEAMS_CALL_BOT_ENABLED: bool = Field(
@@ -277,6 +306,17 @@ class Settings(BaseSettings):
         self.SIGNUP_EMAIL_DOMAINS = sorted(
             {d.lower().lstrip("@") for d in self.SIGNUP_EMAIL_DOMAINS}
         )
+        return self
+
+    @model_validator(mode="after")
+    def validate_calendar_push(self) -> "Settings":
+        if self.TEAMS_CALENDAR_PUSH_ENABLED and (
+            not self.TEAMS_CALENDAR_PUSH_URL.startswith("https://")
+            or len(self.TEAMS_CALENDAR_PUSH_CLIENT_STATE) < 32
+        ):
+            raise ValueError(
+                "TEAMS_CALENDAR_PUSH_ENABLED needs an https TEAMS_CALENDAR_PUSH_URL and a TEAMS_CALENDAR_PUSH_CLIENT_STATE of at least 32 characters"
+            )
         return self
 
     @model_validator(mode="after")

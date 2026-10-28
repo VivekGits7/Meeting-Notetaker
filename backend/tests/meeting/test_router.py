@@ -9,16 +9,8 @@ from app.attendee import sign_attendee_payload
 from app.auth.model import RevokedToken, User
 from app.auth.utils import create_access_token
 from app.config import settings
-from app.error import BOT_ALREADY_ADDED_MESSAGE, BotAlreadyAddedException
 from app.meeting import router as meeting_router_module
 from app.meeting.schemas import MEETING_EXAMPLE, MeetingData
-
-VALID_BODY = {
-    "meeting_url": "https://meet.google.com/abc-defg-hij",
-    "title": "Sprint planning",
-    "recipient_email": "user.one@tcgdigital.com",
-}
-
 
 @pytest.fixture
 def bearer_headers(monkeypatch):
@@ -55,109 +47,14 @@ async def test_health(client):
     assert response.json()["data"]["service"] == settings.APP_NAME
 
 
-async def test_create_meeting_requires_authentication(client):
-    response = await client.post("/api/meetings", json=VALID_BODY)
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "UNAUTHORIZED"
+async def test_meetings_can_no_longer_be_created_through_the_api(client, api_headers, bearer_headers):
+    body = {"meeting_url": "https://meet.google.com/abc-defg-hij", "title": "Sprint planning"}
 
+    with_key = await client.post("/api/meetings", json=body, headers=api_headers)
+    signed_in = await client.post("/api/meetings", json=body, headers=bearer_headers)
 
-async def test_create_meeting_rejects_zoom_link(client, api_headers):
-    response = await client.post(
-        "/api/meetings",
-        json={**VALID_BODY, "meeting_url": "https://us05web.zoom.us/j/123"},
-        headers=api_headers,
-    )
-    assert response.status_code == 422
-
-
-async def test_create_meeting_rejects_past_join_at(client, api_headers):
-    response = await client.post(
-        "/api/meetings",
-        json={**VALID_BODY, "join_at": "2020-01-01T10:00:00Z"},
-        headers=api_headers,
-    )
-    assert response.status_code == 422
-
-
-async def test_create_meeting_returns_201(client, api_headers, monkeypatch):
-    monkeypatch.setattr(
-        meeting_router_module,
-        "create_meeting",
-        AsyncMock(return_value=MeetingData(**MEETING_EXAMPLE)),
-    )
-
-    response = await client.post("/api/meetings", json=VALID_BODY, headers=api_headers)
-
-    assert response.status_code == 201
-    assert response.json()["data"]["bot_id"] == MEETING_EXAMPLE["bot_id"]
-    assert meeting_router_module.create_meeting.await_args.args[1] == "user.one@tcgdigital.com"
-
-
-async def test_signed_in_creator_receives_own_minutes(client, bearer_headers, monkeypatch):
-    create = AsyncMock(return_value=MeetingData(**MEETING_EXAMPLE))
-    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
-
-    response = await client.post(
-        "/api/meetings",
-        json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
-        headers=bearer_headers,
-    )
-
-    assert response.status_code == 201
-    assert create.await_args.args[1] == "tcg@tcgdigital.com"
-
-
-async def test_second_bot_for_same_meeting_returns_409(client, bearer_headers, monkeypatch):
-    monkeypatch.setattr(
-        meeting_router_module, "create_meeting", AsyncMock(side_effect=BotAlreadyAddedException())
-    )
-
-    response = await client.post(
-        "/api/meetings",
-        json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
-        headers=bearer_headers,
-    )
-
-    assert response.status_code == 409
-    assert response.json()["error"]["message"] == BOT_ALREADY_ADDED_MESSAGE
-
-
-async def test_signed_in_creator_cannot_redirect_minutes(client, bearer_headers, monkeypatch):
-    create = AsyncMock()
-    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
-
-    response = await client.post("/api/meetings", json=VALID_BODY, headers=bearer_headers)
-
-    assert response.status_code == 400
-    create.assert_not_awaited()
-
-
-async def test_api_key_cannot_create_meeting_without_recipient(client, api_headers, monkeypatch):
-    create = AsyncMock()
-    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
-
-    response = await client.post(
-        "/api/meetings",
-        json={"meeting_url": VALID_BODY["meeting_url"], "title": VALID_BODY["title"]},
-        headers=api_headers,
-    )
-
-    assert response.status_code == 400
-    create.assert_not_awaited()
-
-
-async def test_api_key_cannot_send_minutes_off_domain(client, api_headers, monkeypatch):
-    create = AsyncMock()
-    monkeypatch.setattr(meeting_router_module, "create_meeting", create)
-
-    response = await client.post(
-        "/api/meetings",
-        json={**VALID_BODY, "recipient_email": "user.one@tcg.com"},
-        headers=api_headers,
-    )
-
-    assert response.status_code == 400
-    create.assert_not_awaited()
+    assert with_key.status_code == 405
+    assert signed_in.status_code == 405
 
 
 async def test_list_meetings_requires_api_key(client):
@@ -275,3 +172,48 @@ async def test_teams_call_webhook_sends_the_bot_for_each_invite(client, monkeypa
 
     assert response.status_code == 200
     join.assert_awaited_once_with(invite)
+
+
+async def test_delete_meeting_needs_a_login_not_just_the_api_key(client, api_headers):
+    response = await client.delete(f"/api/meetings/{MEETING_EXAMPLE['meeting_id']}", headers=api_headers)
+
+    assert response.status_code == 401
+
+
+async def test_any_logged_in_user_deletes_a_meeting(client, bearer_headers, monkeypatch):
+    delete = AsyncMock()
+    monkeypatch.setattr(meeting_router_module, "delete_meeting", delete)
+
+    response = await client.delete(f"/api/meetings/{MEETING_EXAMPLE['meeting_id']}", headers=bearer_headers)
+
+    assert response.status_code == 204
+    assert response.content == b""
+    delete.assert_awaited_once_with(MEETING_EXAMPLE["meeting_id"], "tcg@tcgdigital.com")
+
+
+async def test_delete_meeting_rejects_bad_uuid(client, bearer_headers):
+    response = await client.delete("/api/meetings/not-a-uuid", headers=bearer_headers)
+
+    assert response.status_code == 400
+
+
+async def test_one_detail_call_returns_everything_and_the_old_participants_route_is_gone(client, api_headers, monkeypatch):
+    from app.meeting.schemas import MeetingDetailData, ParticipantData
+
+    detail = MeetingDetailData(
+        **MEETING_EXAMPLE,
+        utterances=[],
+        minutes=None,
+        participants=[ParticipantData(name="User One", email="user.one@tcgdigital.com")],
+    )
+    monkeypatch.setattr(meeting_router_module, "get_meeting_detail", AsyncMock(return_value=detail))
+    path = f"/api/meetings/{MEETING_EXAMPLE['meeting_id']}"
+
+    response = await client.get(path, headers=api_headers)
+    old_route = await client.get(f"{path}/participants", headers=api_headers)
+
+    assert response.status_code == 200
+    body = response.json()["data"]
+    assert body["participants"] == [{"name": "User One", "email": "user.one@tcgdigital.com"}]
+    assert {"utterances", "minutes", "bot_state_changed_at", "ended_at"} <= body.keys()
+    assert old_route.status_code == 404

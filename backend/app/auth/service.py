@@ -19,6 +19,10 @@ async def find_user_name(email: str) -> str | None:
     return user.full_name if user else None
 
 
+def user_data(user: User) -> UserData:
+    return UserData(**user.to_public_dict())
+
+
 def is_allowed_signup_email(email: str) -> bool:
     return email.rsplit("@", 1)[-1].lower() in settings.SIGNUP_EMAIL_DOMAINS
 
@@ -32,9 +36,7 @@ async def register_user(data: SignupRequest) -> tuple[str, UserData]:
     user = await User.create(data.full_name, data.email, hash_password(data.password))
     if user is None:
         raise ConflictException(EMAIL_TAKEN_MESSAGE)
-    return create_access_token(user.email, user.token_version), UserData(
-        **user.to_public_dict()
-    )
+    return create_access_token(user.email, user.token_version), user_data(user)
 
 
 async def authenticate_user(email: str, password: str) -> tuple[str, UserData]:
@@ -42,9 +44,7 @@ async def authenticate_user(email: str, password: str) -> tuple[str, UserData]:
     if user is None or not verify_password(password, user.password_hash):
         raise UnauthorizedException("Invalid email or password")
     await user.mark_login()
-    return create_access_token(user.email, user.token_version), UserData(
-        **user.to_public_dict()
-    )
+    return create_access_token(user.email, user.token_version), user_data(user)
 
 
 async def logout_user(user: User, payload: TokenPayload) -> None:

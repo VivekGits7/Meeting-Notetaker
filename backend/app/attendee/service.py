@@ -179,3 +179,7 @@ async def update_scheduled_bot(
 
 async def delete_scheduled_bot(bot_id: str) -> None:
     await _request("DELETE", f"/bots/{bot_id}")
+
+
+async def delete_bot_data(bot_id: str) -> None:
+    await _request("POST", f"/bots/{bot_id}/delete_data")

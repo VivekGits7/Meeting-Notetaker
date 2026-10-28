@@ -21,7 +21,7 @@ from jose import JWTError, jwt
 from app.config import settings
 from app.error import ExternalServiceException
 from app.logger import get_logger
-from app.microsoft.service import _graph_token, _utc_date
+from app.microsoft.service import _graph_error, _graph_token, _utc_date
 
 logger = get_logger(__name__)
 
@@ -60,14 +60,6 @@ def _subscription_expiry() -> datetime:
     return datetime.now(timezone.utc) + timedelta(
         minutes=settings.TEAMS_MEETING_SUBSCRIPTION_MINUTES
     )
-
-
-def _graph_error(response: httpx.Response) -> str:
-    try:
-        error = response.json().get("error", {})
-    except ValueError:
-        return f"HTTP {response.status_code}"
-    return f"HTTP {response.status_code} {error.get('code', '')} {error.get('message', '')[:200]}".strip()
 
 
 async def create_meeting_subscription(meeting_url: str) -> tuple[str, datetime]:

@@ -86,6 +86,14 @@ class UnauthorizedResponse(_ErrorResponse):
     )
 
 
+class ForbiddenResponse(_ErrorResponse):
+    model_config = ConfigDict(
+        json_schema_extra=_error_example(
+            403, "FORBIDDEN", "Only admins can delete meetings", "FORBIDDEN"
+        )
+    )
+
+
 class NotFoundResponse(_ErrorResponse):
     model_config = ConfigDict(
         json_schema_extra=_error_example(

@@ -15,6 +15,8 @@ from app.attendee import (
     AttendeeWebhookEnvelope,
     build_bot_payload,
     create_bot,
+    delete_bot_data,
+    delete_scheduled_bot,
     get_bot,
     get_transcript,
     has_participants,
@@ -48,10 +50,10 @@ from app.meeting.model import (
     MeetingWatch,
 )
 from app.meeting.schemas import (
-    CreateMeetingRequest,
     LiveTranscriptData,
     MeetingData,
     MeetingDetailData,
+    ParticipantData,
     UtteranceData,
     WSStatusMessage,
     WSUtteranceMessage,
@@ -61,13 +63,13 @@ from app.meeting.utils import (
     build_transcript_file,
     build_transcript_text,
     detect_platform,
-    format_join_time,
     is_valid_uuid,
     live_transcript_hub,
     meeting_link_token,
     render_minutes_email,
 )
 from app.microsoft import (
+    EventAttendee,
     MeetingCallEventType,
     MeetingNotification,
     SubscriptionLifecycleEvent,
@@ -117,6 +119,7 @@ BOT_STATE_LOG_TEXT = {
 }
 
 _live_transcript_started: set[str] = set()
+_invitee_cache: dict[str, tuple[float, List[EventAttendee]]] = {}
 
 BOT_STATE_TO_MEETING_STATUS = {
     AttendeeBotState.SCHEDULED.value: MeetingStatus.SCHEDULED,
@@ -154,29 +157,6 @@ async def list_meetings(
         offset,
     )
     return [MeetingData(**meeting.to_public_dict()) for meeting in meetings], total
-
-
-async def create_meeting(
-    data: CreateMeetingRequest, recipient_email: str
-) -> MeetingData:
-    meeting = await Meeting.create(
-        data.title,
-        data.meeting_url,
-        detect_platform(data.meeting_url),
-        recipient_email,
-        data.join_at,
-    )
-    payload = build_bot_payload(str(meeting.meeting_id), data.meeting_url, data.join_at)
-    try:
-        bot = await create_bot(payload)
-    except (BotAlreadyAddedException, ExternalServiceException) as e:
-        await meeting.mark_status(MeetingStatus.FAILED, get_user_friendly_message(e))
-        raise
-    await meeting.set_bot(bot.id, bot.state)
-    logger.info(
-        f'Meeting {meeting.meeting_id}: bot booked for {format_join_time(data.join_at)} from the console for "{meeting.title}", minutes to {recipient_email}'
-    )
-    return MeetingData(**meeting.to_public_dict())
 
 
 def _blocks_new_bot(meeting: Meeting, now: datetime) -> bool:
@@ -331,13 +311,21 @@ async def handle_meeting_events(body: dict) -> None:
 
 async def get_meeting_detail(meeting_id: str) -> MeetingDetailData:
     meeting = await _get_meeting_or_404(meeting_id)
-    utterances = await MeetingUtterance.list_by_meeting(meeting.meeting_id)
+    utterances, contacts = await asyncio.gather(
+        MeetingUtterance.list_by_meeting(meeting.meeting_id),
+        _meeting_contacts(meeting, meeting.recipient_email, reuse_invitees=True),
+    )
+    participants = build_participants(contacts, (line.speaker_name for line in utterances))
     return MeetingDetailData(
         **meeting.to_public_dict(),
         utterances=[UtteranceData(**u.to_public_dict()) for u in utterances],
         minutes=MeetingMinutes.model_validate(meeting.minutes)
         if meeting.minutes
         else None,
+        participants=[
+            ParticipantData(name=name or None, email=email or None)
+            for name, email in participants
+        ],
     )
 
 
@@ -348,6 +336,26 @@ async def get_live_snapshot(meeting_id: str) -> LiveTranscriptData:
         meeting=MeetingData(**meeting.to_public_dict()),
         utterances=[UtteranceData(**u.to_public_dict()) for u in utterances],
     )
+
+
+async def delete_meeting(meeting_id: str, deleted_by: str) -> None:
+    meeting = await _get_meeting_or_404(meeting_id)
+    if meeting.status == MeetingStatus.PROCESSING.value:
+        raise ConflictException("The minutes are being written, try again in a minute")
+    if meeting.bot_id and meeting.bot_state != AttendeeBotState.DATA_DELETED.value:
+        if meeting.bot_state in (None, AttendeeBotState.SCHEDULED.value):
+            await delete_scheduled_bot(meeting.bot_id)
+        elif meeting.bot_state in FINAL_BOT_STATES:
+            await delete_bot_data(meeting.bot_id)
+        else:
+            raise ConflictException(
+                "The bot is joining or in this meeting, make it leave first"
+            )
+    if not await meeting.erase():
+        raise ConflictException("The minutes are being written, try again in a minute")
+    _live_transcript_started.discard(str(meeting.meeting_id))
+    live_transcript_hub.resync(meeting.meeting_id)
+    logger.info(f"Meeting {meeting.meeting_id}: deleted with its bot by {deleted_by}")
 
 
 async def request_bot_leave(meeting_id: str) -> MeetingData:
@@ -583,16 +591,32 @@ async def _publish_status(meeting_id: uuid.UUID) -> None:
         )
 
 
+# Meeting details are polled every few seconds, so the Graph invite lookup is reused for a while.
+async def _invitees(meeting: Meeting, reuse: bool) -> List[EventAttendee]:
+    event_id = meeting.calendar_event_id
+    if not event_id:
+        return []
+    now = time.monotonic()
+    cached = _invitee_cache.get(event_id)
+    if reuse and cached and cached[0] > now:
+        return cached[1]
+    try:
+        attendees = await list_event_attendees(event_id)
+    except ExternalServiceException as exc:
+        logger.warning(f"Could not read the invite attendees for meeting {meeting.meeting_id}: {exc}")
+        attendees = cached[1] if cached else []
+    for stale in [key for key, (expires, _) in _invitee_cache.items() if expires <= now]:
+        del _invitee_cache[stale]
+    _invitee_cache[event_id] = (now + settings.MEETING_INVITEES_CACHE_SECONDS, attendees)
+    return attendees
+
+
 async def _meeting_contacts(
-    meeting: Meeting, recipient: Optional[str]
+    meeting: Meeting, recipient: Optional[str], reuse_invitees: bool = False
 ) -> List[tuple[Optional[str], str]]:
-    contacts: List[tuple[Optional[str], str]] = []
-    if meeting.calendar_event_id:
-        try:
-            attendees = await list_event_attendees(meeting.calendar_event_id)
-            contacts.extend((attendee.name, attendee.email) for attendee in attendees)
-        except ExternalServiceException as exc:
-            logger.warning(f"Could not read the invite attendees for meeting {meeting.meeting_id}: {exc}")
+    contacts: List[tuple[Optional[str], str]] = [
+        (attendee.name, attendee.email) for attendee in await _invitees(meeting, reuse_invitees)
+    ]
     if recipient:
         try:
             contacts.append((await find_user_name(recipient), recipient))

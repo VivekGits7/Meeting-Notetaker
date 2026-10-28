@@ -8,6 +8,7 @@ from app.auth.schemas import (
     ChangePasswordResponse,
     LoginResponse,
     LogoutResponse,
+    MeResponse,
     SignupRequest,
     SignupResponse,
     TokenPayload,
@@ -17,6 +18,7 @@ from app.auth.service import (
     change_password,
     logout_user,
     register_user,
+    user_data,
 )
 from app.auth.utils import access_token_expires_in
 from app.common import (
@@ -150,6 +152,40 @@ async def logout(
         raise
     except Exception as e:
         logger.error(f"Logout error: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@auth_router.get(
+    "/me",
+    response_model=MeResponse,
+    summary="Get the logged in user",
+    responses={
+        **COMMON_ERROR_RESPONSES,
+        200: {"model": MeResponse, "description": "The logged in user"},
+        401: {
+            "model": UnauthorizedResponse,
+            "description": "Missing, invalid, or revoked token",
+        },
+    },
+)
+@limiter.limit("30/minute")
+async def me(
+    request: Request, current_user: User = Depends(get_current_user)
+) -> MeResponse:
+    """
+    Get the logged in user.
+
+    - header **Authorization**: Bearer token is required
+    - returns 401 once the session has ended, so the frontend can sign out
+    """
+    try:
+        return MeResponse(
+            success=True, message="User retrieved successfully", data=user_data(current_user)
+        )
+    except (HTTPException, AppException):
+        raise
+    except Exception as e:
+        logger.error(f"Get current user error: {e}")
         raise HTTPException(status_code=500, detail="Internal server error")
 
 

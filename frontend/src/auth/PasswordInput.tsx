@@ -7,8 +7,8 @@ export function PasswordInput(props: PasswordInputProps) {
   const [visible, setVisible] = useState(false);
 
   return (
-    <div className="input-icon password-input">
-      <LockKeyhole size={18} />
+    <div className="input password-input">
+      <LockKeyhole size={15} />
       <input {...props} type={visible ? 'text' : 'password'} maxLength={72} />
       <button
         type="button"
@@ -17,7 +17,7 @@ export function PasswordInput(props: PasswordInputProps) {
         aria-label={visible ? 'Hide password' : 'Show password'}
         aria-pressed={visible}
       >
-        {visible ? <EyeOff size={18} /> : <Eye size={18} />}
+        {visible ? <EyeOff size={15} /> : <Eye size={15} />}
       </button>
     </div>
   );

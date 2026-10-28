@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
+import pytest
 
 from app.error import BOT_ALREADY_ADDED_MESSAGE, BotAlreadyAddedException
 from app.meeting import calendar
@@ -187,6 +188,53 @@ async def test_new_calendar_event_creates_one_scheduled_bot(monkeypatch):
     meeting.set_bot.assert_awaited_once_with("bot-1", "scheduled")
 
 
+@pytest.mark.parametrize("start_offset_minutes, joins_now", [(1, True), (1.9, True), (2.5, False), (10, False)])
+async def test_meeting_starting_within_two_minutes_gets_a_bot_right_away(monkeypatch, start_offset_minutes, joins_now):
+    monkeypatch.setattr(calendar.settings, "TEAMS_CALENDAR_JOIN_NOW_SECONDS", 120)
+    meeting = SimpleNamespace(
+        meeting_id="meeting-1", bot_id=None, recipient_email="user.one@tcgdigital.com", set_bot=AsyncMock(),
+        mark_status=AsyncMock(), update_calendar_details=AsyncMock(),
+    )
+    insert = AsyncMock(return_value=meeting)
+    create = AsyncMock(return_value=SimpleNamespace(id="bot-1", state="joining" if joins_now else "scheduled"))
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(calendar.Meeting, "create_from_calendar", insert)
+    monkeypatch.setattr(calendar, "create_bot", create)
+    monkeypatch.setattr(calendar, "find_invitation_sender", AsyncMock(return_value="sender@tcgdigital.com"))
+
+    await calendar._schedule_event(event(start_offset_minutes=start_offset_minutes))
+
+    assert ("join_at" not in create.await_args.args[0]) is joins_now
+    assert (insert.await_args.args[4] is None) is joins_now
+    if joins_now:
+        meeting.mark_status.assert_awaited_once_with(MeetingStatus.JOINING)
+
+
+async def test_booked_bot_is_kept_when_its_meeting_comes_within_two_minutes(monkeypatch):
+    current = event(start_offset_minutes=1)
+    meeting = SimpleNamespace(
+        status=MeetingStatus.SCHEDULED.value,
+        bot_id="bot-1",
+        title=current.title,
+        meeting_url=current.meeting_url,
+        join_at=current.start_at,
+        calendar_end_at=current.end_at,
+    )
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=meeting))
+    update = AsyncMock()
+    delete = AsyncMock()
+    create = AsyncMock()
+    monkeypatch.setattr(calendar, "update_scheduled_bot", update)
+    monkeypatch.setattr(calendar, "delete_scheduled_bot", delete)
+    monkeypatch.setattr(calendar, "create_bot", create)
+
+    await calendar._schedule_event(current)
+
+    update.assert_not_awaited()
+    delete.assert_not_awaited()
+    create.assert_not_awaited()
+
+
 async def test_each_day_of_a_repeating_meeting_gets_its_own_bot(monkeypatch):
     monkeypatch.setattr(calendar.settings, "TEAMS_CALENDAR_SKIP_RECURRING", False)
     meeting = SimpleNamespace(
@@ -334,3 +382,30 @@ async def test_cancelled_event_removes_scheduled_bot(monkeypatch):
 
     remove.assert_awaited_once_with("bot-1")
     meeting.clear_calendar_bot.assert_awaited_once_with("Teams calendar invitation was cancelled or removed")
+
+
+@pytest.mark.parametrize("bot_id", ["bot-1", None])
+async def test_deleted_calendar_meeting_is_never_booked_again(monkeypatch, bot_id):
+    current = event()
+    meeting = SimpleNamespace(
+        status=MeetingStatus.DELETED.value,
+        bot_id=bot_id,
+        error_message=None,
+        title="Old title",
+        meeting_url=current.meeting_url,
+        join_at=current.start_at - timedelta(minutes=30),
+        calendar_end_at=current.end_at,
+    )
+    monkeypatch.setattr(calendar.Meeting, "find_by_calendar_event_id", AsyncMock(return_value=meeting))
+    claim = AsyncMock()
+    monkeypatch.setattr(calendar.Meeting, "claim_failed_calendar_event", claim)
+    update = AsyncMock()
+    create = AsyncMock()
+    monkeypatch.setattr(calendar, "update_scheduled_bot", update)
+    monkeypatch.setattr(calendar, "create_bot", create)
+
+    await calendar._schedule_event(current)
+
+    claim.assert_not_awaited()
+    update.assert_not_awaited()
+    create.assert_not_awaited()

@@ -1,4 +1,5 @@
 import asyncio
+import hmac
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
@@ -26,12 +27,16 @@ from app.microsoft import (
     CalendarEvent,
     InviteMessage,
     create_meeting_subscription,
+    create_subscription,
     delete_meeting_subscription,
+    delete_subscription,
     find_invitation_sender,
     find_user_id,
     list_calendar_events,
     list_recent_invites,
+    list_subscriptions,
     renew_meeting_subscription,
+    renew_subscription,
 )
 
 logger = get_logger(__name__)
@@ -39,6 +44,9 @@ logger = get_logger(__name__)
 SUBSCRIPTION_RETRY_SECONDS = 900
 
 _subscriptions_paused_until = {"at": 0.0}
+_push_checked_at = {"at": None}
+
+calendar_wakeup = asyncio.Event()
 
 
 def _is_own_event(event: CalendarEvent) -> bool:
@@ -55,7 +63,9 @@ async def _schedule_event(event: CalendarEvent) -> None:
     if settings.TEAMS_CALENDAR_SKIP_RECURRING and event.is_recurring:
         return
     now = datetime.now(timezone.utc)
-    join_at = event.start_at if event.start_at > now else None
+    # Attendee launches booked bots once a minute and joining takes about 50 seconds, so a meeting this close gets its bot right away.
+    join_now_before = now + timedelta(seconds=settings.TEAMS_CALENDAR_JOIN_NOW_SECONDS)
+    join_at = event.start_at if event.start_at > join_now_before else None
     meeting = await Meeting.find_by_calendar_event_id(event.event_id)
     if meeting is None:
         try:
@@ -285,6 +295,70 @@ async def maintain_meeting_watches() -> None:
             return
 
 
+def accept_calendar_notification(body: dict) -> bool:
+    secret = settings.TEAMS_CALENDAR_PUSH_CLIENT_STATE
+    if not secret:
+        return False
+    valid = any(
+        isinstance(item, dict)
+        and hmac.compare_digest(str(item.get("clientState") or ""), secret)
+        for item in body.get("value") or []
+    )
+    if valid:
+        calendar_wakeup.set()
+    return valid
+
+
+def _push_resources() -> dict[str, str]:
+    mailbox = str(settings.TEAMS_CALENDAR_MAILBOX)
+    return {
+        f"users/{mailbox}/messages": "created",
+        f"users/{mailbox}/events": "created,updated,deleted",
+    }
+
+
+async def maintain_calendar_push() -> None:
+    checked_at = _push_checked_at["at"]
+    if checked_at is not None and time.monotonic() - checked_at < settings.TEAMS_CALENDAR_PUSH_CHECK_MINUTES * 60:
+        return
+    _push_checked_at["at"] = time.monotonic()
+    now = datetime.now(timezone.utc)
+    expires_at = now + timedelta(minutes=settings.TEAMS_CALENDAR_PUSH_MINUTES)
+    renew_before = now + timedelta(minutes=settings.TEAMS_CALENDAR_PUSH_RENEW_MINUTES)
+    ours = [
+        subscription
+        for subscription in await list_subscriptions()
+        if subscription.notification_url == settings.TEAMS_CALENDAR_PUSH_URL
+    ]
+    for resource, change_type in _push_resources().items():
+        matching = [s for s in ours if s.resource.lower() == resource.lower()]
+        for extra in matching[1:]:
+            await delete_subscription(extra.subscription_id)
+        current = matching[0] if matching else None
+        if current and current.expires_at < renew_before:
+            current = await renew_subscription(current.subscription_id, expires_at)
+        if current is None:
+            await create_subscription(
+                resource,
+                change_type,
+                settings.TEAMS_CALENDAR_PUSH_URL,
+                settings.TEAMS_CALENDAR_PUSH_CLIENT_STATE,
+                expires_at,
+            )
+            logger.info(f"Microsoft will now notify us about changes to {resource}")
+
+
+async def _wait_for_next_pass() -> None:
+    try:
+        await asyncio.wait_for(
+            calendar_wakeup.wait(), timeout=settings.TEAMS_CALENDAR_POLL_SECONDS
+        )
+    except asyncio.TimeoutError:
+        return
+    logger.info("Mailbox changed, checking the Teams calendar now")
+    await asyncio.sleep(settings.TEAMS_CALENDAR_PUSH_SETTLE_SECONDS)
+
+
 async def _run_step(step, failure: str) -> None:
     try:
         await step()
@@ -296,9 +370,12 @@ async def _run_step(step, failure: str) -> None:
 
 async def run_teams_calendar_sync() -> None:
     while True:
+        calendar_wakeup.clear()
         await _run_step(sync_teams_calendar, "Teams calendar sync failed")
         if settings.TEAMS_FORWARD_JOIN_ENABLED:
             await _run_step(process_forwarded_invites, "Forwarded Teams invite check failed")
         if settings.TEAMS_MEETING_EVENTS_ENABLED:
             await _run_step(maintain_meeting_watches, "Teams meeting watch upkeep failed")
-        await asyncio.sleep(settings.TEAMS_CALENDAR_POLL_SECONDS)
+        if settings.TEAMS_CALENDAR_PUSH_ENABLED:
+            await _run_step(maintain_calendar_push, "Teams calendar push upkeep failed")
+        await _wait_for_next_pass()

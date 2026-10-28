@@ -6,6 +6,7 @@ import pytest
 from app.meeting.enums import MeetingPlatform
 from app.meeting.utils import (
     build_participants,
+    name_fits_email,
     build_transcript_file,
     build_transcript_text,
     detect_platform,
@@ -142,3 +143,47 @@ def test_transcript_file_has_a_safe_name_and_every_line():
         "Meeting transcript\nRecording: Q4: plan / review?\nDate: 27 Oct 2026\n\n"
         "Speaker One\n[00:00:00] Hi.\n[00:00:08] Ship it.\n\nSpeaker Two\n[00:00:31] Hey.\n"
     )
+
+
+def test_an_unnamed_guest_email_takes_the_name_of_the_matching_speaker():
+    contacts = [(None, "vivekvish0134@gmail.com"), ("TCG User", "tcg@tcgdigital.com")]
+
+    participants = build_participants(contacts, ["Vivek Vishwakarma", "TCG User"])
+
+    assert participants == [("TCG User", "tcg@tcgdigital.com"), ("Vivek Vishwakarma", "vivekvish0134@gmail.com")]
+
+
+@pytest.mark.parametrize(
+    "name, email, fits",
+    [
+        ("Vivek Vishwakarma", "vivekvish0134@gmail.com", True),
+        ("Vivek Vishwakarma", "vvishwakarma@partner.com", True),
+        ("Vishwakarma Vivek", "vivek.vishwakarma@partner.com", True),
+        ("José Álvarez", "jose.alvarez@partner.com", True),
+        ("Vivek", "vivek@partner.com", True),
+        ("Vivek", "vivekvish@partner.com", False),
+        ("User Three", "user.four@partner.com", False),
+        ("Vivek Vishwakarma", "rahul.sharma@partner.com", False),
+        ("", "vivek@partner.com", False),
+    ],
+)
+def test_name_fits_email(name, email, fits):
+    assert name_fits_email(name, email) is fits
+
+
+def test_ambiguous_matches_stay_separate():
+    contacts = [(None, "vivekvish@gmail.com")]
+
+    participants = build_participants(contacts, ["Vivek Vishwakarma", "Vivek Visharad"])
+
+    assert ("", "vivekvish@gmail.com") in participants
+    assert ("Vivek Vishwakarma", "") in participants and ("Vivek Visharad", "") in participants
+
+
+def test_one_speaker_never_takes_two_emails():
+    contacts = [(None, "vivek.vishwakarma@gmail.com"), (None, "vivekvishwakarma@partner.com")]
+
+    participants = build_participants(contacts, ["Vivek Vishwakarma"])
+
+    assert ("Vivek Vishwakarma", "") in participants
+    assert sum(1 for name, _ in participants if not name) == 2

@@ -2,6 +2,7 @@ import asyncio
 import html
 import json
 import re
+import unicodedata
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
@@ -158,14 +159,38 @@ def build_participants(
         if known is None or (name and not known[0]):
             by_email[email] = (name, email)
     participants = list(by_email.values())
-    # People who spoke but were not on the invite still belong in the list, just without an email.
     seen_names = {name.casefold() for name, _ in participants if name}
+    speakers: list[str] = []
     for speaker in speaker_names:
         speaker = (speaker or "").strip()
         if speaker and speaker.casefold() not in seen_names:
             seen_names.add(speaker.casefold())
-            participants.append((speaker, ""))
+            speakers.append(speaker)
+    # Outside guests come with an email but no name, so a speaker whose name clearly fits one such email is the same person.
+    unnamed = [index for index, (name, _) in enumerate(participants) if not name]
+    matches = {speaker: [i for i in unnamed if name_fits_email(speaker, participants[i][1])] for speaker in speakers}
+    for speaker, found in matches.items():
+        if len(found) == 1 and sum(found[0] in other for other in matches.values()) == 1:
+            participants[found[0]] = (speaker, participants[found[0]][1])
+            speakers.remove(speaker)
+    participants.extend((speaker, "") for speaker in speakers)
     return sorted(participants, key=lambda person: (not person[0], (person[0] or person[1]).casefold()))
+
+
+def _letters(value: str) -> str:
+    plain = unicodedata.normalize("NFKD", value).encode("ascii", "ignore").decode().casefold()
+    return re.sub(r"[^a-z ]+", " ", plain)
+
+
+def name_fits_email(name: str, email: str) -> bool:
+    words = [word for word in _letters(name).split() if len(word) >= 2]
+    local = _letters(email.split("@", 1)[0]).replace(" ", "")
+    if not words or not local:
+        return False
+    if len(words) == 1:
+        return local == words[0]
+    first, last = words[0], words[-1]
+    return (first in local and last[:3] in local) or f"{first[0]}{last}" in local
 
 
 def _email_text(value: str) -> str:

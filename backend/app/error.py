@@ -36,6 +36,11 @@ class UnauthorizedException(AppException):
         super().__init__(status_code=401, detail=detail, error_code=error_code)
 
 
+class ForbiddenException(AppException):
+    def __init__(self, detail: str = "Forbidden", error_code: str = "FORBIDDEN"):
+        super().__init__(status_code=403, detail=detail, error_code=error_code)
+
+
 class NotFoundException(AppException):
     def __init__(
         self, detail: str = "Resource not found", error_code: str = "NOT_FOUND"

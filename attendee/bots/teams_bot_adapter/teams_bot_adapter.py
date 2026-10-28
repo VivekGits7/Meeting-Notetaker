@@ -1,5 +1,6 @@
 import json
 import logging
+import os
 import re
 import subprocess
 from typing import Callable
@@ -156,8 +157,9 @@ class TeamsBotAdapter(WebBotAdapter, TeamsUIMethods):
             logger.error("In update_closed_captions_language, failed to set closed captions language programatically")
 
     def get_staged_bot_join_delay_seconds(self):
+        # A signed in join takes about 50 seconds, so the bot starts early enough to be in the call at the start time.
         if self.teams_bot_login_should_be_used and self.teams_bot_login_is_available:
-            return 35
+            return int(os.getenv("TEAMS_BOT_JOIN_LEAD_SECONDS", "55"))
         return 15
 
     def subclass_specific_after_bot_joined_meeting(self):

@@ -24,6 +24,7 @@ FINISHED_STATUSES = (
     MeetingStatus.PROCESSING.value,
     MeetingStatus.COMPLETED.value,
     MeetingStatus.FAILED.value,
+    MeetingStatus.DELETED.value,
 )
 
 # SQL
@@ -37,8 +38,8 @@ _INSERT_UTTERANCE = """
 
 _LIST_COLUMNS = """
     meeting_id, title, meeting_url, platform, bot_id, bot_state, status,
-    recipient_email, join_at, calendar_event_id, calendar_end_at,
-    email_status, email_sent_to, error_message, created_at
+    recipient_email, join_at, calendar_event_id, calendar_end_at, bot_state_changed_at,
+    email_status, email_sent_to, error_message, ended_at, created_at
 """
 
 _SORT_COLUMNS = {
@@ -75,6 +76,8 @@ def _meeting_filters(
     if join_until:
         args.append(join_until)
         conditions.append(f"join_at < ${len(args)}")
+    args.append(MeetingStatus.DELETED.value)
+    conditions.append(f"status <> ${len(args)}")
     return " WHERE " + " AND ".join(conditions) if conditions else "", args
 
 
@@ -148,19 +151,24 @@ class Meeting:
     @classmethod
     async def find_by_id(cls, meeting_id: str) -> Optional["Meeting"]:
         row = await execute_query_one(
-            "SELECT * FROM meetings WHERE meeting_id = $1", uuid.UUID(meeting_id)
+            "SELECT * FROM meetings WHERE meeting_id = $1 AND status <> $2",
+            uuid.UUID(meeting_id),
+            MeetingStatus.DELETED.value,
         )
         return cls(**dict(row)) if row else None
 
     @classmethod
     async def find_by_bot_id(cls, bot_id: str) -> Optional["Meeting"]:
         row = await execute_query_one(
-            "SELECT * FROM meetings WHERE bot_id = $1", bot_id
+            "SELECT * FROM meetings WHERE bot_id = $1 AND status <> $2",
+            bot_id,
+            MeetingStatus.DELETED.value,
         )
         return cls(**dict(row)) if row else None
 
     @classmethod
     async def find_by_calendar_event_id(cls, event_id: str) -> Optional["Meeting"]:
+        # Deleted rows are returned too, so the calendar never books a deleted meeting again.
         row = await execute_query_one(
             "SELECT * FROM meetings WHERE calendar_event_id = $1", event_id
         )
@@ -329,12 +337,13 @@ class Meeting:
             """
             UPDATE meetings
             SET status = $2, ended_at = COALESCE(ended_at, NOW()), updated_at = NOW()
-            WHERE meeting_id = $1 AND status NOT IN ($2, $3)
+            WHERE meeting_id = $1 AND status NOT IN ($2, $3, $4)
             RETURNING meeting_id
             """,
             meeting_id,
             MeetingStatus.PROCESSING.value,
             MeetingStatus.COMPLETED.value,
+            MeetingStatus.DELETED.value,
         )
         return row is not None
 
@@ -369,11 +378,11 @@ class Meeting:
             """
             UPDATE meetings
             SET bot_state = $2,
-                bot_state_changed_at = COALESCE($7::timestamptz, bot_state_changed_at),
-                status = CASE WHEN $3::text IS NOT NULL AND status NOT IN ($4, $5, $6) THEN $3::text ELSE status END,
+                bot_state_changed_at = COALESCE($8::timestamptz, bot_state_changed_at),
+                status = CASE WHEN $3::text IS NOT NULL AND status NOT IN ($4, $5, $6, $7) THEN $3::text ELSE status END,
                 updated_at = NOW()
             WHERE meeting_id = $1
-              AND ($7::timestamptz IS NULL OR bot_state_changed_at IS NULL OR bot_state_changed_at <= $7::timestamptz)
+              AND ($8::timestamptz IS NULL OR bot_state_changed_at IS NULL OR bot_state_changed_at <= $8::timestamptz)
             RETURNING meeting_id
             """,
             self.meeting_id,
@@ -425,6 +434,40 @@ class Meeting:
         )
         self.recipient_email = recipient_email
 
+    async def erase(self) -> bool:
+        async with get_pool().acquire() as conn:
+            async with conn.transaction():
+                if self.calendar_event_id:
+                    # A calendar meeting keeps only its event id, so the calendar sync never books it again.
+                    row = await conn.fetchrow(
+                        # SQL
+                        """
+                        UPDATE meetings
+                        SET status = $2, title = '', meeting_url = '', recipient_email = NULL,
+                            email_sent_to = NULL, minutes = NULL, error_message = NULL,
+                            bot_id = NULL, bot_state = NULL, updated_at = NOW()
+                        WHERE meeting_id = $1 AND status NOT IN ($2, $3)
+                        RETURNING meeting_id
+                        """,
+                        self.meeting_id,
+                        MeetingStatus.DELETED.value,
+                        MeetingStatus.PROCESSING.value,
+                    )
+                    if row is not None:
+                        await conn.execute(
+                            "DELETE FROM meeting_utterances WHERE meeting_id = $1", self.meeting_id
+                        )
+                else:
+                    row = await conn.fetchrow(
+                        "DELETE FROM meetings WHERE meeting_id = $1 AND status <> $2 RETURNING meeting_id",
+                        self.meeting_id,
+                        MeetingStatus.PROCESSING.value,
+                    )
+        if row is None:
+            return False
+        self.status, self.minutes, self.error_message = MeetingStatus.DELETED.value, None, None
+        return True
+
     def to_dict(self) -> dict:
         return {
             "meeting_id": str(self.meeting_id),
@@ -433,6 +476,7 @@ class Meeting:
             "platform": self.platform,
             "bot_id": self.bot_id,
             "bot_state": self.bot_state,
+            "bot_state_changed_at": self.bot_state_changed_at.isoformat() if self.bot_state_changed_at else None,
             "status": self.status,
             "recipient_email": self.recipient_email,
             "join_at": self.join_at.isoformat() if self.join_at else None,
@@ -447,7 +491,6 @@ class Meeting:
     def to_public_dict(self) -> dict:
         data = self.to_dict()
         data.pop("minutes")
-        data.pop("ended_at")
         data["calendar_synced"] = self.calendar_event_id is not None
         data["ends_at"] = (
             self.calendar_end_at.isoformat() if self.calendar_end_at else None

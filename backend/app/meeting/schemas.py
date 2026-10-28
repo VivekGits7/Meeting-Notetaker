@@ -1,11 +1,9 @@
-from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.common import BaseResponse
 from app.meeting.enums import EmailStatus, MeetingPlatform, MeetingStatus
-from app.meeting.utils import detect_platform
 from app.mom import MeetingMinutes
 
 MEETING_EXAMPLE = {
@@ -15,6 +13,7 @@ MEETING_EXAMPLE = {
     "platform": "google_meet",
     "bot_id": "bot_3hfP0PXEsNinIZmh",
     "bot_state": "joining",
+    "bot_state_changed_at": "2026-10-11T10:30:40+00:00",
     "status": "joining",
     "recipient_email": "tcg@tcgdigital.com",
     "join_at": None,
@@ -23,6 +22,7 @@ MEETING_EXAMPLE = {
     "email_status": "pending",
     "email_sent_to": None,
     "error_message": None,
+    "ended_at": None,
     "created_at": "2026-10-11T10:30:00+00:00",
 }
 
@@ -38,73 +38,6 @@ MINUTES_EXAMPLE = {
     ],
     "open_questions": ["Who owns the QA sign off"],
 }
-
-
-class CreateMeetingRequest(BaseModel):
-    meeting_url: str = Field(
-        ...,
-        min_length=10,
-        max_length=2000,
-        description="Google Meet or Teams meeting link",
-        examples=["https://meet.google.com/abc-defg-hij"],
-    )
-    title: str = Field(
-        ...,
-        min_length=2,
-        max_length=255,
-        description="Meeting title used in the minutes email",
-        examples=["Sprint planning"],
-    )
-    recipient_email: Optional[EmailStr] = Field(
-        default=None,
-        description="MOM recipient for API key callers, must be on an allowed domain",
-        examples=["tcg@tcgdigital.com"],
-    )
-    join_at: Optional[datetime] = Field(
-        default=None,
-        description="When the bot joins, ISO 8601 with timezone, empty means now",
-        examples=["2026-10-12T10:00:00Z"],
-    )
-
-    @field_validator("meeting_url")
-    @classmethod
-    def validate_meeting_url(cls, v: str) -> str:
-        v = v.strip()
-        if detect_platform(v) is None:
-            raise ValueError("Only Google Meet and Microsoft Teams links are supported")
-        return v
-
-    @field_validator("title")
-    @classmethod
-    def validate_title(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
-            raise ValueError("Title cannot be empty")
-        return v
-
-    @field_validator("join_at")
-    @classmethod
-    def validate_join_at(cls, v: Optional[datetime]) -> Optional[datetime]:
-        if v is None:
-            return v
-        if v.tzinfo is None:
-            raise ValueError(
-                "join_at must include a timezone, for example 2026-10-12T10:00:00Z"
-            )
-        if v <= datetime.now(timezone.utc):
-            raise ValueError("join_at must be in the future")
-        return v
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "meeting_url": "https://meet.google.com/abc-defg-hij",
-                "title": "Sprint planning",
-                "recipient_email": "tcg@tcgdigital.com",
-                "join_at": "2026-10-12T10:00:00Z",
-            }
-        }
-    )
 
 
 class MeetingData(BaseModel):
@@ -129,6 +62,11 @@ class MeetingData(BaseModel):
     )
     bot_state: Optional[str] = Field(
         None, description="Latest bot state from Attendee", examples=["joining"]
+    )
+    bot_state_changed_at: Optional[str] = Field(
+        None,
+        description="When Attendee reported the latest bot state",
+        examples=["2026-10-11T10:30:40+00:00"],
     )
     status: MeetingStatus = Field(
         ..., description="Pipeline status", examples=["joining"]
@@ -160,6 +98,11 @@ class MeetingData(BaseModel):
         description="Why the pipeline failed",
         examples=["Nobody else joined the meeting while the bot was there"],
     )
+    ended_at: Optional[str] = Field(
+        None,
+        description="When the bot left the call, empty until then",
+        examples=["2026-10-11T11:02:10+00:00"],
+    )
     created_at: str = Field(
         ..., description="Creation time", examples=["2026-10-11T10:30:00+00:00"]
     )
@@ -188,6 +131,17 @@ class UtteranceData(BaseModel):
     )
 
 
+class ParticipantData(BaseModel):
+    name: Optional[str] = Field(
+        None, description="Display name, empty when only the email is known", examples=["User One"]
+    )
+    email: Optional[str] = Field(
+        None,
+        description="Email from the invite, empty for people who only spoke",
+        examples=["user.one@tcgdigital.com"],
+    )
+
+
 class MeetingDetailData(MeetingData):
     utterances: List[UtteranceData] = Field(
         ..., description="Transcript lines in order"
@@ -195,19 +149,8 @@ class MeetingDetailData(MeetingData):
     minutes: Optional[MeetingMinutes] = Field(
         None, description="Generated minutes, empty until the meeting is processed"
     )
-
-
-class CreateMeetingResponse(BaseResponse):
-    data: MeetingData = Field(..., description="Created meeting")
-
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "success": True,
-                "message": "Bot is on its way to the meeting",
-                "data": MEETING_EXAMPLE,
-            }
-        }
+    participants: List[ParticipantData] = Field(
+        ..., description="People on the Teams invite plus anyone who spoke, sorted by name"
     )
 
 
@@ -238,6 +181,10 @@ class MeetingDetailResponse(BaseResponse):
                         }
                     ],
                     "minutes": MINUTES_EXAMPLE,
+                    "participants": [
+                        {"name": "TCG User", "email": "tcg@tcgdigital.com"},
+                        {"name": "User Two", "email": None},
+                    ],
                 },
             }
         }

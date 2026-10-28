@@ -1,13 +1,12 @@
 import axios from 'axios';
 
 import { api } from '@/lib/http';
-import type { ApiResponse, CreateMeetingInput, Meeting, MeetingDetail, MeetingFilters, MeetingListResponse } from '@/meeting/types';
+import type { ApiResponse, Meeting, MeetingDetail, MeetingFilters, MeetingListResponse } from '@/meeting/types';
 
 export { getApiError } from '@/lib/http';
 
-export async function createMeeting(input: CreateMeetingInput) {
-  const response = await api.post<ApiResponse<Meeting>>('/meetings', input);
-  return response.data;
+function meetingPath(meetingId: string) {
+  return `/meetings/${encodeURIComponent(meetingId)}`;
 }
 
 export async function listMeetings(filters: MeetingFilters, signal?: AbortSignal) {
@@ -16,18 +15,22 @@ export async function listMeetings(filters: MeetingFilters, signal?: AbortSignal
 }
 
 export async function getMeeting(meetingId: string, signal?: AbortSignal) {
-  const response = await api.get<ApiResponse<MeetingDetail>>(`/meetings/${encodeURIComponent(meetingId)}`, { signal });
+  const response = await api.get<ApiResponse<MeetingDetail>>(meetingPath(meetingId), { signal });
   return response.data;
 }
 
 export async function leaveMeeting(meetingId: string) {
-  const response = await api.post<ApiResponse<Meeting>>(`/meetings/${encodeURIComponent(meetingId)}/leave`);
+  const response = await api.post<ApiResponse<Meeting>>(`${meetingPath(meetingId)}/leave`);
   return response.data;
 }
 
 export async function regenerateMinutes(meetingId: string) {
-  const response = await api.post<ApiResponse<Meeting>>(`/meetings/${encodeURIComponent(meetingId)}/minutes`);
+  const response = await api.post<ApiResponse<Meeting>>(`${meetingPath(meetingId)}/minutes`);
   return response.data;
+}
+
+export async function deleteMeeting(meetingId: string) {
+  await api.delete(meetingPath(meetingId));
 }
 
 export async function checkBackend() {
