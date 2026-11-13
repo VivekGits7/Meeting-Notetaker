@@ -5,3 +5,6 @@ dist
 !.env.example
 *.tsbuildinfo
 .DS_Store
+
+# VM secrets files such as vm.env must never be baked into the image
+*.env

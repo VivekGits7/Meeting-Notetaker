@@ -91,3 +91,6 @@ local_settings.py
 .env
 db.sqlite3
 core
+
+# VM secrets files such as vm.env must never be baked into the image
+*.env

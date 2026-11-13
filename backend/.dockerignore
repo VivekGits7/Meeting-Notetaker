@@ -13,3 +13,6 @@ __pycache__
 database/migrations
 .DS_Store
 certs
+
+# VM secrets files such as vm.env must never be baked into the image
+*.env
